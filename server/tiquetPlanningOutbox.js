@@ -12,18 +12,37 @@ export function planningApprovalPayload(row,job,organizationId) {
     eventId:row.eventId,organizationId,jobId:job.id,
     ticketNumber:String(job.id),customerName:String(job.client),
     jobTitle:String(job.title),approvedAt:row.approvedAt,
-    approval:'client-quote-approved'
+    approval:'client-quote-approved',
+    ...(row.commercialSnapshot ? {version:2, finance:row.commercialSnapshot} : {})
   };
+}
+
+export function snapshotCommercialTerms(job) {
+  const value = job?.amount;
+  if (value === null || value === undefined || typeof value !== 'number' || !Number.isFinite(value) || value < 0 ||
+      !Number.isSafeInteger(Math.round(value*100)) || Math.abs(value*100-Math.round(value*100))>1e-5)
+    throw Object.assign(new Error('Record the agreed quote amount before approval.'),{statusCode:422});
+  const depositPolicy = job.depositPolicy || 'review_pending';
+  if (!['review_pending','twenty_percent','waived'].includes(depositPolicy))
+    throw Object.assign(new Error('Invalid deposit policy.'),{statusCode:409});
+  // Revenue is not a cost budget. Leave it unknown until explicitly set.
+  const currency=String(job.currency||'').toUpperCase();
+  if(!['XCD','USD'].includes(currency)) throw Object.assign(new Error('Record the workspace currency before approval.'),{statusCode:422});
+  return {currency,agreedValueMinor:Math.round(value*100),budgetMinor:null,
+    depositPolicy,depositMinor:depositPolicy==='review_pending'?null:depositPolicy==='waived'?0:Math.round(value*20)};
 }
 
 export async function queueTiquetPlanningApproval(tx,{jobId,accountId,approvedAt}) {
   const id=planningEventId(accountId,jobId);
+  const job=(await tx.query('SELECT j.amount,j.depositPolicy,s.currency FROM jobs j LEFT JOIN settings s ON s.account_id=j.account_id WHERE j.id=$1 AND j.account_id=$2 FOR UPDATE OF j',[jobId,accountId])).rows[0];
+  if(!job) throw Object.assign(new Error('Job not found'),{statusCode:404});
+  const finance=snapshotCommercialTerms(job);
   await tx.query(
     'INSERT INTO tiquet_planning_outbox '+
-    '(account_id,job_id,event_id,approved_at,status,attempts)'+
-    " VALUES($1,$2,$3,$4,'pending',0) "+
+    '(account_id,job_id,event_id,approved_at,status,attempts,commercial_snapshot)'+
+    " VALUES($1,$2,$3,$4,'pending',0,$5::jsonb) "+
     'ON CONFLICT(account_id,job_id) DO NOTHING',
-    [accountId,jobId,id,approvedAt]
+    [accountId,jobId,id,approvedAt,JSON.stringify(finance)]
   );
   return id;
 }
@@ -42,7 +61,7 @@ export async function deliverPlanningApproval({db,fetchImpl=fetch,baseUrl,secret
     '/api/gateway/webhooks/tiquet/planning/approved',{
       method:'POST',
       headers:{'Content-Type':'application/json','X-Tiquet-Planning-Secret':secret},
-      body:JSON.stringify(payload),signal:AbortSignal.timeout(8500)
+      body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(8500)
     });
   if(response.ok){
     const body=await response.json();

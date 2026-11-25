@@ -4,7 +4,7 @@ export async function sweepTiquetPlanning({db,baseUrl,secret,fetchImpl=fetch,lim
   if(!baseUrl||!secret||secret.length<32)return {disabled:true,processed:0};
   const candidates=(await db.query(
     "SELECT account_id AS \"accountId\",job_id AS \"jobId\",event_id AS \"eventId\","+
-    "approved_at AS \"approvedAt\" FROM tiquet_planning_outbox "+
+    "approved_at AS \"approvedAt\",commercial_snapshot AS \"commercialSnapshot\" FROM tiquet_planning_outbox "+
     "WHERE (status IN ('pending','retry') AND (next_attempt_at IS NULL OR next_attempt_at<=NOW())) "+
     "OR (status='sending' AND lease_until<NOW()) ORDER BY approved_at LIMIT $1",[limit]
   )).rows;

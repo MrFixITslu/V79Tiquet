@@ -80,6 +80,36 @@ export function Invoices({
   const [sendingInvoiceId, setSendingInvoiceId] = useState<string | null>(null);
   const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
 
+  const [reviewedDraft,setReviewedDraft]=useState<{jobId:string;fingerprint:string}|null>(null);
+  const [reviewingId,setReviewingId]=useState<string|null>(null);
+  const reviewDraft=async(job:Job)=>{
+    setReviewedDraft(null);setInvoiceNotice(null);setReviewingId(job.id);
+    try{
+      const draft=await api.post<{fingerprint:string}>("/jobs/"+encodeURIComponent(job.id)+"/invoice-draft");
+      const response=await fetch("/api/jobs/"+encodeURIComponent(job.id)+"/invoice.pdf?draft="+encodeURIComponent(draft.fingerprint),
+        {headers:{Authorization:"Bearer "+(getToken()||"")},credentials:"same-origin"});
+      if(!response.ok){const p=await response.json().catch(()=>({}));throw Error(p.error||"Draft unavailable.");}
+      const blob=await response.blob();if(blob.type!=="application/pdf")throw Error("Invalid PDF response.");
+      const url=URL.createObjectURL(blob),a=document.createElement("a");
+      a.href=url;a.download="DRAFT-"+job.id.slice(0,8)+".pdf";document.body.appendChild(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),30000);
+      setReviewedDraft({jobId:job.id,fingerprint:draft.fingerprint});
+      setInvoiceNotice({error:false,text:"Review the downloaded draft before approving. Any material change invalidates approval."});
+    }catch(e){setInvoiceNotice({error:true,text:e instanceof Error?e.message:"Draft review failed."});}
+    finally{setReviewingId(null);}
+  };
+  const approveDraft=async(job:Job)=>{
+    if(reviewedDraft?.jobId!==job.id||reviewingId)return;
+    if(!window.confirm("Approve the exact downloaded invoice draft? This does not send email."))return;
+    setReviewingId(job.id);
+    try{
+      await api.post("/jobs/"+encodeURIComponent(job.id)+"/approve-invoice",{fingerprint:reviewedDraft.fingerprint});
+      setReviewedDraft(null);
+      setInvoiceNotice({error:false,text:"Invoice approved. Sending is a separate authorised action."});
+      await reloadJobs();
+    }catch(e){setInvoiceNotice({error:true,text:e instanceof Error?e.message:"Approval failed."});}
+    finally{setReviewingId(null);}
+  };
   const sendInvoice = async (job: Job) => {
     const recipient = job.clientEmail || clients.find((c) => c.id === job.clientId)?.email;
     if (!recipient) {
@@ -154,7 +184,7 @@ export function Invoices({
 
   const invoiceableJobs = jobs.filter(
     (job) =>
-      (job.status === "invoiced" || job.status === "completed" || job.status === "paid") &&
+      (["review","invoiced","completed","paid"].includes(job.status)) &&
       (job.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
         job.client.toLowerCase().includes(searchQuery.toLowerCase()))
   );
@@ -309,15 +339,21 @@ export function Invoices({
                     </td>
                     <td className="px-5 py-4 text-right">
                       <div className="flex justify-end gap-2">
+                        {!job.invoiceSentAt && <>
+                          <button type="button" disabled={Boolean(reviewingId)} onClick={()=>reviewDraft(job)}
+                            className="px-3 py-2 text-indigo-700 text-xs font-semibold disabled:opacity-50">Review draft</button>
+                          {reviewedDraft?.jobId===job.id&&<button type="button" disabled={Boolean(reviewingId)} onClick={()=>approveDraft(job)}
+                            className="px-3 py-2 text-emerald-700 text-xs font-semibold">Approve draft</button>}
+                        </>}
                         <button type="button" disabled={downloadingInvoiceId === job.id}
                           onClick={() => downloadInvoice(job)}
                           className="px-3 py-2 text-slate-700 hover:bg-slate-100 rounded-lg text-xs font-bold disabled:opacity-50">
                           {downloadingInvoiceId === job.id ? "Preparing..." : "Download PDF"}
                         </button>
-                        <button type="button" disabled={sendingInvoiceId === job.id}
+                        <button type="button" disabled={Boolean(job.invoiceSentAt) || sendingInvoiceId === job.id}
                           onClick={() => sendInvoice(job)}
                           className="px-3 py-2 text-indigo-700 hover:bg-indigo-50 rounded-lg text-xs font-bold disabled:opacity-50">
-                          {sendingInvoiceId === job.id ? "Sending..." : job.invoiceSentAt ? "Resend Invoice" : "Email Invoice"}
+                          {sendingInvoiceId === job.id ? "Sending..." : job.invoiceSentAt ? "Invoice issued" : "Email approved invoice"}
                         </button>
                         {outstanding > 0.005 && (
                           <button
@@ -507,7 +543,7 @@ function RecordPaymentModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label>
               <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">Reference</span>
-              <input value={reference} onChange={(event) => setReference(event.target.value)} maxLength={120} placeholder="Bank ref / receipt" className="mt-1.5 w-full px-3 py-2.5 border border-slate-200 rounded-xl" />
+              <input required={method==="bank_transfer"} value={reference} onChange={(event) => setReference(event.target.value)} maxLength={120} placeholder="Bank ref / receipt" className="mt-1.5 w-full px-3 py-2.5 border border-slate-200 rounded-xl" />
             </label>
             <label>
               <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">Date received</span>

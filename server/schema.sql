@@ -472,3 +472,79 @@ CREATE TABLE IF NOT EXISTS sentinel_ticket_approvals (
   recorded_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sentinel_approvals_incident ON sentinel_ticket_approvals(source_incident_id);
+
+
+-- Stable conversion identities survive deletion of a client or job. Never
+-- recreate a deleted business record from an uncertain delivery retry.
+CREATE TABLE IF NOT EXISTS website_conversion_receipts (
+    event_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+
+-- New planning approvals carry immutable commercial terms. Historical
+-- events keep NULL, which requires reconciliation, not guessed values.
+ALTER TABLE tiquet_planning_outbox ADD COLUMN IF NOT EXISTS commercial_snapshot JSONB;
+
+-- Delivery acceptance and invoice review are separate from quote approval.
+-- Receipts preserve historical evidence without inventing acceptance for old jobs.
+CREATE TABLE IF NOT EXISTS job_delivery_acceptance (
+ account_id TEXT NOT NULL, job_id TEXT NOT NULL,
+ submission_id TEXT NOT NULL, evidence_reference TEXT NOT NULL,
+ submitted_by TEXT NOT NULL, submitted_at TEXT NOT NULL,
+ accepted_at TEXT, accepted_by TEXT,
+ PRIMARY KEY(account_id,job_id)
+);
+CREATE TABLE IF NOT EXISTS job_invoice_drafts (
+ account_id TEXT NOT NULL, job_id TEXT NOT NULL,
+ fingerprint TEXT NOT NULL, created_at TEXT NOT NULL,
+ approved_at TEXT, approved_by TEXT,
+ PRIMARY KEY(account_id,job_id)
+);
+
+ALTER TABLE website_conversion_receipts ADD COLUMN IF NOT EXISTS payload_fingerprint TEXT;
+
+-- Actual outbound provider references, not customer supplied subject tokens.
+CREATE TABLE IF NOT EXISTS ticket_mail_outbound_refs (
+ message_id TEXT PRIMARY KEY,account_id TEXT NOT NULL,job_id TEXT NOT NULL,
+ recipient TEXT NOT NULL,provider_receipt TEXT NOT NULL,recorded_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ticket_mail_reply_receipts (
+ provider_id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,job_id TEXT NOT NULL,
+ account_id TEXT NOT NULL,message_id TEXT NOT NULL,received_at TEXT NOT NULL
+);
+
+-- A dispatch claim is durable. Uncertain outcomes require reconciliation,
+-- not automatic resend after an arbitrary lease expires.
+CREATE TABLE IF NOT EXISTS job_invoice_dispatches (
+ account_id TEXT NOT NULL,job_id TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,recipient TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('sending','sent','uncertain','not_sent')),
+ started_at TEXT NOT NULL,finished_at TEXT,provider_message_id TEXT,
+ PRIMARY KEY(account_id,job_id)
+);
+
+CREATE TABLE IF NOT EXISTS job_material_plans (
+ account_id TEXT NOT NULL,job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
+ lines JSONB NOT NULL,reviewed_by TEXT NOT NULL,reviewed_at TEXT NOT NULL,
+ PRIMARY KEY(account_id,job_id)
+);
+CREATE TABLE IF NOT EXISTS job_stock_operations (
+ operation_id TEXT PRIMARY KEY,account_id TEXT NOT NULL,job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
+ approval_id TEXT NOT NULL,command JSONB NOT NULL,actor TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sending','retry','sent','blocked')),
+ receipt JSONB,attempts INTEGER NOT NULL DEFAULT 0,next_attempt_at TIMESTAMPTZ,lease_until TIMESTAMPTZ,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ finance_status TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE INDEX IF NOT EXISTS idx_job_stock_operations_due ON job_stock_operations(status,next_attempt_at);
+
+CREATE TABLE IF NOT EXISTS job_commercial_snapshots(
+ account_id TEXT NOT NULL,job_id TEXT NOT NULL,project_id TEXT NOT NULL,
+ revision BIGINT NOT NULL DEFAULT 1,payload JSONB NOT NULL,fingerprint TEXT NOT NULL,
+ delivered_revision BIGINT NOT NULL DEFAULT 0,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ PRIMARY KEY(account_id,job_id)
+);

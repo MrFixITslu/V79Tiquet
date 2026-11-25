@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {assertMaterialsResolved} from './jobMaterials.js';
 
 const EVENT = (accountId,jobId) =>
   'tiquet-close-'+crypto.createHash('sha256')
@@ -24,22 +25,27 @@ export async function sendTiquetPlanningClosure({
   if(!baseUrl||!/^https:\/\//.test(baseUrl)||!secret||secret.length<32)
     return {kind:'disabled'};
   const record=(await db.query(
-    'SELECT a.hub_organization_id AS "organizationId",j.status '+
+    'SELECT a.hub_organization_id AS "organizationId",j.status,j.amount,j.invoiceSentAt AS "invoiceSentAt",d.accepted_at AS "acceptedAt",'+
+    "(SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.jobId=j.id AND p.account_id=j.account_id AND p.status='recorded') AS paid "+
     'FROM tiquet_planning_closure_outbox c '+
     'JOIN accounts a ON a.id=c.account_id '+
     'JOIN jobs j ON j.id=c.job_id AND j.account_id=c.account_id '+
+    'LEFT JOIN job_delivery_acceptance d ON d.job_id=j.id AND d.account_id=j.account_id '+
     'WHERE c.account_id=$1 AND c.job_id=$2 AND c.project_id=$3',
     [row.accountId,row.jobId,row.projectId])).rows[0];
   if(!record?.organizationId)return {kind:'retry',reason:'No provisioned organisation'};
-  if(!['invoiced','completed','paid'].includes(record.status))
-    return {kind:'retry',reason:'Tiquet stage not invoiced'};
+  const due=Number(record.amount),paid=Number(record.paid);
+  if(record.status!=='paid'||!record.acceptedAt||record.amount==null||!Number.isFinite(due)||due<0||!Number.isFinite(paid)||Math.round(paid*100)<Math.round(due*100)||(due>0&&!record.invoiceSentAt))
+    return {kind:'retry',reason:'Accepted delivery, issued invoice and full settlement required'};
+  try{await assertMaterialsResolved(db,row.accountId,row.jobId)}
+  catch{return {kind:'retry',reason:'Materials and actual material costs require reconciliation before closure'}}
   const response=await fetchImpl(
     baseUrl.replace(/\/$/,'')+'/api/gateway/webhooks/tiquet/planning/closed',{
       method:'POST',
       headers:{'Content-Type':'application/json','X-Tiquet-Planning-Secret':secret},
       body:JSON.stringify({organizationId:record.organizationId,
         jobId:row.jobId,projectId:row.projectId}),
-      signal:AbortSignal.timeout(8500)
+      redirect:"error",signal:AbortSignal.timeout(8500)
     });
   if(response.ok)return {kind:'sent'};
   if([401,403].includes(response.status))
