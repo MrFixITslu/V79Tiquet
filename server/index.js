@@ -1,3 +1,4 @@
+import {startTiquetDashboard} from "./tiquet-dashboard-outbox.mjs";
 import { isApprovedWebsiteConversion } from "./websiteIntakeContract.js";
 import { createTiquetAuthentication } from "./hubAwareAuthentication.js";
 import { invoiceReference, invoiceRecipient, validateInvoice, renderInvoicePdf } from "./invoiceDocuments.js";
@@ -4692,6 +4693,7 @@ if (process.env.INTAKE_SECRET) {
     }
   })();
 }
+await startTiquetDashboard(db);
 startPlatformEventPump();
 websiteAckWorker.start();
 
