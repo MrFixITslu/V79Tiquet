@@ -21,14 +21,36 @@ export function commercialSnapshot(row){
   depositMinor:depositPolicy==='review_pending'?null:depositPolicy==='waived'?0:Math.round(agreedValueMinor/5),
   acceptedAt:row.accepted_at||null,invoiceIssuedAt:row.invoiceSentAt||null};
 }
+const stageRank=['Approved','In Progress','Awaiting Acceptance','Invoiced','Paid'];
+export function canSupersedeCommercialSnapshot(prior,next){
+ if(!prior)return true;
+ if(!next||!stageRank.includes(prior.stage)||!stageRank.includes(next.stage)||stageRank.indexOf(next.stage)<stageRank.indexOf(prior.stage))return false;
+ if(['organizationId','jobId','projectId','approvalId','currency','agreedValueMinor'].some(k=>prior[k]!==next[k]))return false;
+ if(!Number.isSafeInteger(prior.paidMinor)||!Number.isSafeInteger(next.paidMinor)||next.paidMinor<prior.paidMinor)return false;
+ if(prior.acceptedAt&&prior.acceptedAt!==next.acceptedAt)return false;
+ if(prior.invoiceIssuedAt&&prior.invoiceIssuedAt!==next.invoiceIssuedAt)return false;
+ if(prior.depositPolicy!=='review_pending'&&(prior.depositPolicy!==next.depositPolicy||prior.depositMinor!==next.depositMinor))return false;
+ return true;
+}
 export async function sweepCommercialStages({db,baseUrl,secret,fetchImpl=fetch}){
  if(!baseUrl||!/^https:\/\//.test(baseUrl)||!secret||secret.length<32)return {disabled:true};
- const rows=(await db.query("SELECT p.account_id,p.job_id,p.project_id,p.event_id,p.commercial_snapshot,a.hub_organization_id,j.status,j.quoteApproved,j.amount,j.depositPolicy,j.invoiceSentAt,d.accepted_at,(SELECT COALESCE(SUM(x.amount),0) FROM payments x WHERE x.account_id=j.account_id AND x.jobId=j.id AND x.status='recorded') AS paid FROM tiquet_planning_outbox p JOIN jobs j ON j.id=p.job_id AND j.account_id=p.account_id JOIN accounts a ON a.id=p.account_id LEFT JOIN job_delivery_acceptance d ON d.job_id=j.id AND d.account_id=j.account_id WHERE p.status='sent' AND p.project_id IS NOT NULL AND a.hub_organization_id IS NOT NULL")).rows;
+ // The database-scoped transaction lock serialises snapshot generation
+ // across workers; never hold it during external HTTP delivery.
+ const generated=await db.transaction(async tx=>{
+  const locked=(await tx.query("SELECT pg_try_advisory_xact_lock(hashtext('v79-commercial-snapshot-sweep')) AS locked")).rows[0]?.locked;
+  if(locked!==true)return {busy:true,held:0};
+  let held=0;
+ const rows=(await tx.query("SELECT p.account_id,p.job_id,p.project_id,p.event_id,p.commercial_snapshot,a.hub_organization_id,j.status,j.quoteApproved,j.amount,j.depositPolicy,j.invoiceSentAt,d.accepted_at,(SELECT COALESCE(SUM(x.amount),0) FROM payments x WHERE x.account_id=j.account_id AND x.jobId=j.id AND x.status='recorded') AS paid FROM tiquet_planning_outbox p JOIN jobs j ON j.id=p.job_id AND j.account_id=p.account_id JOIN accounts a ON a.id=p.account_id LEFT JOIN job_delivery_acceptance d ON d.job_id=j.id AND d.account_id=j.account_id WHERE p.status='sent' AND p.project_id IS NOT NULL AND a.hub_organization_id IS NOT NULL")).rows;
  for(const row of rows){
-  const payload=commercialSnapshot(row);if(!payload)continue;
+  const payload=commercialSnapshot(row);if(!payload){held++;continue;}
+  const prior=(await tx.query("SELECT payload FROM job_commercial_snapshots WHERE account_id=$1 AND job_id=$2 FOR UPDATE",[row.account_id,row.job_id])).rows[0]?.payload;
+  if(!canSupersedeCommercialSnapshot(prior,payload)){held++;continue;}
   const fp=createHash('sha256').update(JSON.stringify(payload)).digest('hex');
-  await db.query("INSERT INTO job_commercial_snapshots(account_id,job_id,project_id,payload,fingerprint) VALUES($1,$2,$3,$4::jsonb,$5) ON CONFLICT(account_id,job_id) DO UPDATE SET revision=job_commercial_snapshots.revision+1,payload=EXCLUDED.payload,fingerprint=EXCLUDED.fingerprint,updated_at=NOW() WHERE job_commercial_snapshots.project_id=EXCLUDED.project_id AND job_commercial_snapshots.fingerprint<>EXCLUDED.fingerprint",[row.account_id,row.job_id,row.project_id,JSON.stringify(payload),fp]);
+  await tx.query("INSERT INTO job_commercial_snapshots(account_id,job_id,project_id,payload,fingerprint) VALUES($1,$2,$3,$4::jsonb,$5) ON CONFLICT(account_id,job_id) DO UPDATE SET revision=job_commercial_snapshots.revision+1,payload=EXCLUDED.payload,fingerprint=EXCLUDED.fingerprint,updated_at=NOW() WHERE job_commercial_snapshots.project_id=EXCLUDED.project_id AND job_commercial_snapshots.fingerprint<>EXCLUDED.fingerprint",[row.account_id,row.job_id,row.project_id,JSON.stringify(payload),fp]);
  }
+  return {busy:false,held};
+ })();
+ if(generated.busy)return {busy:true,delivered:0};
  const pending=(await db.query("SELECT account_id,job_id,project_id,revision,payload FROM job_commercial_snapshots WHERE revision>delivered_revision ORDER BY updated_at LIMIT 12")).rows;
  let delivered=0;
  for(const row of pending){
@@ -37,10 +59,10 @@ export async function sweepCommercialStages({db,baseUrl,secret,fetchImpl=fetch})
    const r=await fetchImpl(new URL('/api/gateway/webhooks/tiquet/planning/commercial-stage',baseUrl),{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','X-Tiquet-Planning-Secret':secret},body:JSON.stringify({...row.payload,revision})});
    if(r.ok){const result=await r.json();
     if(result.projectId===row.project_id&&result.revision===revision){
-     await db.query("UPDATE job_commercial_snapshots SET delivered_revision=$3 WHERE account_id=$1 AND job_id=$2 AND revision=$3",[row.account_id,row.job_id,revision]);delivered++;
+     const ack=await db.query("UPDATE job_commercial_snapshots SET delivered_revision=$3 WHERE account_id=$1 AND job_id=$2 AND revision=$3 AND delivered_revision<$3",[row.account_id,row.job_id,revision]);if(ack.rowCount===1)delivered++;
     }
    }
   }catch{/* retry only immutable snapshot revision */}
  }
- return {delivered};
+ return {delivered,held:generated.held};
 }

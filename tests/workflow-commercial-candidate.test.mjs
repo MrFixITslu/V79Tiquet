@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateMaterials} from '../server/jobMaterials.js';
-import {commercialSnapshot} from '../server/jobCommercialSync.js';
+import {commercialSnapshot,canSupersedeCommercialSnapshot,sweepCommercialStages} from '../server/jobCommercialSync.js';
 import {sendTiquetPlanningClosure} from '../server/tiquetPlanningClosure.js';
 import {invoiceDraftFingerprint} from '../server/jobCommercialLifecycle.js';
 test('material plan distinguishes explicit no-stock from missing requirements',()=>{
@@ -37,4 +37,19 @@ test('material commercial changes invalidate the exact invoice draft',()=>{
  assert.notEqual(fp,invoiceDraftFingerprint({...context,job:{...context.job,amount:126}}));
  assert.notEqual(fp,invoiceDraftFingerprint({...context,paidAmount:25}));
  assert.notEqual(fp,invoiceDraftFingerprint({...context,job:{...context.job,clientEmail:'other@example.invalid'}}));
+});
+
+test('commercial revisions refuse stage, scope, deposit and payment regression',()=>{
+ const prior=commercialSnapshot({...row(),status:'in-progress',paid:10,depositPolicy:'twenty_percent'});
+ const next=commercialSnapshot({...row(),status:'review',paid:20,depositPolicy:'twenty_percent'});
+ assert.equal(canSupersedeCommercialSnapshot(prior,next),true);
+ for(const changed of [{...next,stage:'Approved'},{...next,paidMinor:999},{...next,organizationId:'foreign'},{...next,depositPolicy:'waived',depositMinor:0}]){
+  assert.equal(canSupersedeCommercialSnapshot(prior,changed),false);
+ }
+});
+test('overlapping commercial snapshot worker exits without delivery',async()=>{
+ let queries=0;
+ const db={transaction:fn=>async()=>fn({query:async()=>{queries++;return {rows:[{locked:false}]}}}),query:async()=>{throw Error('busy sweep must not deliver')}};
+ assert.deepEqual(await sweepCommercialStages({db,baseUrl:'https://stage.invalid',secret:'x'.repeat(32),fetchImpl:async()=>{throw Error('must not send')}}),{busy:true,delivered:0});
+ assert.equal(queries,1);
 });

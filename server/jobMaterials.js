@@ -106,10 +106,11 @@ export async function queueMaterialAction(db,{accountId,jobId,actor,requestId,ac
  return db.transaction(async tx=>{
   const job=await tx.prepare("SELECT id,status,quoteApproved FROM jobs WHERE id=? AND account_id=? FOR UPDATE").get(jobId,accountId);
   if(!job||!job.quoteApproved)fail('Approved job required');
-  if(action==='consume'&&['paid','cancelled','completed','invoiced'].includes(job.status))fail('Cannot consume stock on a finished job');
+
   const operationId='stock-'+createHash('sha256').update(JSON.stringify([accountId,jobId,requestId])).digest('hex');
   const existing=await tx.prepare("SELECT command,status FROM job_stock_operations WHERE operation_id=? AND account_id=? AND job_id=?").get(operationId,accountId,jobId);
   if(existing){if(existing.command.action!==action||existing.command.reservationId!==reservationId||existing.command.quantity!==qty||JSON.stringify(existing.command.allocations||null)!==JSON.stringify(allocation||null))fail('Operation replay conflict');return {operationId,status:existing.status};}
+  if(['paid','completed','invoiced'].includes(job.status)||(action==='consume'&&job.status==='cancelled'))fail('Cannot add stock operations on a finished job');
   const reserve=await tx.prepare("SELECT approval_id FROM job_stock_operations WHERE account_id=? AND job_id=? AND command->>'action'='reserve' AND receipt->>'reservationId'=? AND status='sent'").get(accountId,jobId,reservationId);
   if(!reserve)fail('Matching reservation required');
   const pending=await tx.prepare("SELECT operation_id FROM job_stock_operations WHERE account_id=? AND job_id=? AND command->>'reservationId'=? AND status<>'sent'").get(accountId,jobId,reservationId);
