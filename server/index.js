@@ -959,7 +959,10 @@ app.get("/api/auth/me", authenticateToken, async (req, res) => {
     if (!user) return res.status(404).json({
       error: "User not found"
     });
-    res.json({ ...user, permissions: parsePagePermissions(user.permissions) });
+    const workspace = await db.prepare("SELECT name, hub_organization_id FROM accounts WHERE id = ?").get(req.accountId);
+    if (!workspace) return res.status(404).json({error:"Workspace not found"});
+    res.setHeader("Cache-Control","no-store");
+    res.json({ ...user, permissions: parsePagePermissions(user.permissions), workspaceName: workspace.name, hubManagedWorkspace: Boolean(workspace.hub_organization_id) });
   } catch (error) {
     res.status(500).json({
       error: isProduction ? "Internal Server Error" : error.message

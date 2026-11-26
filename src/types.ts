@@ -210,6 +210,7 @@ export interface BusinessSettings {
 
 export interface Business {
   id: string;
+  hubManaged?: boolean;
   name: string;
   ownerEmail: string;
   invitedUsers?: string[];

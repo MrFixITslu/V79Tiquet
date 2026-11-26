@@ -109,7 +109,7 @@ export default function App() {
   useEffect(() => {
     const restore = async () => {
       try {
-        const me = await api.get<{ id: string; name: string; email: string; role: string; account_id: string; permissions?: PagePermission[]; oauth_provider?: string }>("/auth/me");
+        const me = await api.get<{ id: string; name: string; email: string; role: string; account_id: string; permissions?: PagePermission[]; oauth_provider?: string; workspaceName?: string; hubManagedWorkspace?: boolean }>("/auth/me");
         const settings = await api.get<any>("/settings");
         setCurrentUser({
           id: me.id,
@@ -121,7 +121,8 @@ export default function App() {
         });
         setActiveBusiness({
           id: me.account_id,
-          name: settings?.name || "My Business",
+          name: me.hubManagedWorkspace ? (me.workspaceName || "Workspace") : (settings?.name || "My Business"),
+          hubManaged: me.hubManagedWorkspace === true,
           ownerEmail: me.email,
           settings: {
             name: settings?.name || "",
@@ -211,7 +212,7 @@ export default function App() {
     const updated = await api.put<BusinessSettings>("/settings", newSettings);
     setSettingsState(updated);
     if (activeBusiness) {
-      setActiveBusiness({ ...activeBusiness, name: updated.name, settings: updated });
+      setActiveBusiness({ ...activeBusiness, name: activeBusiness.hubManaged ? activeBusiness.name : updated.name, settings: updated });
     }
   };
 
@@ -283,7 +284,7 @@ export default function App() {
       <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
-        businessName={settings.name || activeBusiness!.name}
+        businessName={activeBusiness!.hubManaged ? activeBusiness!.name : (settings.name || activeBusiness!.name)}
         onSwitchBusiness={handleLogout}
         onLogout={handleLogout}
         jobCount={jobs.filter((j) => !["completed", "paid", "cancelled"].includes(j.status)).length}

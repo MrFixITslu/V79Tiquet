@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import db from "./db.js";
 import { provisionHubIdentity } from "./hubProvisioning.js";
 import { hubTeamRoles } from "./hubTeamAccess.js";
+import { createOrganizationNameSyncHandler } from "./organizationNameSync.js";
 
 const router = express.Router();
 const MAX_SKEW_MS = 5 * 60 * 1000;
@@ -26,8 +27,7 @@ function safeEqualHex(a, b) {
   }
 }
 
-function verifyPlatformRequest(req, res, next) {
-  const secret = String(process.env.V79_PLATFORM_SHARED_SECRET || "");
+function verifySignedPlatformRequest(req, res, next, secret) {
   const timestamp = req.get("x-v79-timestamp");
   const signature = req.get("x-v79-signature");
   const serviceId = req.get("x-v79-service-id");
@@ -49,13 +49,21 @@ function verifyPlatformRequest(req, res, next) {
     .update(canonicalMessage(req, timestamp))
     .digest("hex");
 
-  if (!safeEqualHex(expected, signature)) {
+  if (!/^[a-fA-F0-9]{64}$/.test(signature) || !safeEqualHex(expected, signature)) {
     return res.status(401).json({ error: "Invalid V79 platform signature." });
   }
   next();
 }
 
-router.use(verifyPlatformRequest);
+// A dedicated key is required for rename delivery; never fall back to the broad
+// platform key or the launch credential. Disabled until explicitly configured.
+router.post("/organization/name/sync", (req,res,next) => {
+  if (!Buffer.isBuffer(req.rawBody)) return res.status(400).json({error:"Exact signed request body required"});
+  return verifySignedPlatformRequest(req,res,next,String(process.env.V79_ORG_NAME_TIQ_SECRET || ""));
+},
+  createOrganizationNameSyncHandler(db));
+router.use((req,res,next) =>
+  verifySignedPlatformRequest(req,res,next,String(process.env.V79_PLATFORM_SHARED_SECRET || "")));
 
 router.post("/provision", async (req, res) => {
   const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};

@@ -406,6 +406,20 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS hub_organization_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_hub_organization
   ON accounts(hub_organization_id) WHERE hub_organization_id IS NOT NULL;
 
+-- Durable Hub workspace-name delivery state. Never rewrites invoice settings.
+CREATE TABLE IF NOT EXISTS hub_org_name_state (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    name_revision BIGINT NOT NULL CHECK (name_revision BETWEEN 1 AND 9007199254740991),
+    name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hub_org_name_receipts (
+    event_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name_revision BIGINT NOT NULL CHECK (name_revision BETWEEN 1 AND 9007199254740991),
+    payload_hash TEXT NOT NULL CHECK (length(payload_hash)=64)
+);
+
+
 ALTER TABLE users ADD COLUMN IF NOT EXISTS hub_user_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_hub_user
   ON users(hub_user_id) WHERE hub_user_id IS NOT NULL;
