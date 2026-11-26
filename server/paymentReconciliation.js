@@ -1,5 +1,6 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {moneyMinor} from './jobCommercialLifecycle.js';
+import {assertLinkedFinanceOwner} from './financeOwner.js';
 
 const bad=(message,code='PAYMENT_RECONCILIATION',status=409)=>{throw Object.assign(Error(message),{code,status,statusCode:status})};
 const text=(v,max=180)=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
@@ -26,11 +27,6 @@ async function currencyFor(tx,accountId,jobId){
  const row=rows[0];
  if(rows.length!==1||!row||!['XCD','USD'].includes(row.currency)||(row.commercial_snapshot&&row.commercial_snapshot.currency!==row.currency))bad('Invoice currency requires reconciliation','PAYMENT_CURRENCY_MISMATCH');
  return row;
-}
-async function admin(tx,accountId,actor){
- if(!text(actor))bad('Authorised administrator required','FORBIDDEN',403);
- const row=await tx.prepare('SELECT role FROM users WHERE account_id=? AND id=? FOR SHARE').get(accountId,actor);
- if(row?.role!=='Admin')bad('Authorised administrator required','FORBIDDEN',403);
 }
 async function audit(tx,accountId,jobId,actor,message,now){
  await tx.prepare('INSERT INTO activity_logs (id,job_id,action,timestamp,"user",account_id) VALUES (?,?,?,?,?,?)').run(randomUUID(),jobId,message,now,actor,accountId);
@@ -74,7 +70,7 @@ export async function proposePaymentAdjustment(db,{accountId,jobId,actor,request
  if(!text(requestId)||!['refund','credit_note'].includes(kind)||!amount(amountMinor)||!['XCD','USD'].includes(currency)||!text(evidenceReference,180)||!text(reason,500)||(kind==='refund'?!text(paymentId):paymentId!==null))bad('Complete adjustment evidence is required','INVALID_ADJUSTMENT',422);
  const fp=fingerprint([accountId,jobId,kind,paymentId,amountMinor,currency,evidenceReference,reason]);
  return db.transaction(async tx=>{
-  const job=await lockJob(tx,accountId,jobId);await admin(tx,accountId,actor);
+  const job=await lockJob(tx,accountId,jobId);await assertLinkedFinanceOwner(tx,accountId,actor);
   const scope=await currencyFor(tx,accountId,jobId);
   if(scope.currency!==currency)bad('Adjustment currency mismatch');
   const existing=(await tx.query('SELECT * FROM payment_adjustments WHERE account_id=$1 AND request_id=$2',[accountId,requestId])).rows[0];
@@ -89,7 +85,7 @@ export async function proposePaymentAdjustment(db,{accountId,jobId,actor,request
 }
 export async function approvePaymentAdjustment(db,{accountId,jobId,actor,adjustmentId,expectedFingerprint,now=new Date().toISOString()}){
  return db.transaction(async tx=>{
-  const job=await lockJob(tx,accountId,jobId);await admin(tx,accountId,actor);
+  const job=await lockJob(tx,accountId,jobId);await assertLinkedFinanceOwner(tx,accountId,actor);
   const row=(await tx.query('SELECT * FROM payment_adjustments WHERE id=$1 AND account_id=$2 AND job_id=$3 FOR UPDATE',[adjustmentId,accountId,jobId])).rows[0];
   if(!row)bad('Adjustment unavailable','NOT_FOUND',404);
   if(row.fingerprint!==expectedFingerprint)bad('Adjustment changed; review again');

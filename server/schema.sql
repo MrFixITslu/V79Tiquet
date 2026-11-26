@@ -589,3 +589,16 @@ CREATE OR REPLACE VIEW job_payment_positions AS
  FROM jobs j
  LEFT JOIN LATERAL (SELECT SUM(ROUND(amount::numeric*100)) AS gross_minor FROM payments WHERE account_id=j.account_id AND jobId=j.id AND status='recorded') p ON TRUE
  LEFT JOIN LATERAL (SELECT SUM(amount_minor) FILTER(WHERE kind='refund') AS refund_minor,SUM(amount_minor) FILTER(WHERE kind='credit_note') AS credit_minor,COUNT(*) AS adjustment_revision FROM payment_adjustments WHERE account_id=j.account_id AND job_id=j.id AND state='approved') a ON TRUE;
+
+
+-- Invoice dispatch receipts preserve the pre-send message identity and PDF digest.
+ALTER TABLE job_invoice_dispatches ADD COLUMN IF NOT EXISTS dispatch_message_id TEXT;
+ALTER TABLE job_invoice_dispatches ADD COLUMN IF NOT EXISTS invoice_issued_at TEXT;
+ALTER TABLE job_invoice_dispatches ADD COLUMN IF NOT EXISTS pdf_sha256 TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invoice_dispatch_message_id ON job_invoice_dispatches(dispatch_message_id) WHERE dispatch_message_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS job_invoice_dispatch_reconciliations(
+ id TEXT PRIMARY KEY,account_id TEXT NOT NULL,job_id TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,message_id TEXT NOT NULL,
+ action TEXT NOT NULL CHECK(action IN ('confirm_accepted','release_not_sent')),
+ evidence_reference TEXT NOT NULL,actor TEXT NOT NULL,recorded_at TEXT NOT NULL
+);

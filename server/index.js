@@ -1,3 +1,4 @@
+import {dispatchApprovedInvoice,invoiceDispatchStatus,reconcileInvoiceDispatch} from "./invoiceDispatch.js";
 import {settlementPosition,paymentPosition,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
 import {startTiquetDashboard} from "./tiquet-dashboard-outbox.mjs";
 import { isApprovedWebsiteConversion, isVersionedApprovedConversion } from "./websiteIntakeContract.js";
@@ -1131,6 +1132,7 @@ const createNotification = async ({
 const updateJobStage = async (id, newStatus, accountId, userName = "System") => {
   const job = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(id, accountId);
   if (!job) return null;
+  if(job.invoiceSendingAt)throw Object.assign(Error("Reconcile the pending invoice dispatch before changing ticket stage."),{statusCode:409});
   if (job.status === "cancelled" && newStatus !== "cancelled") {
     const error = new Error("Use Reopen Ticket to restore a cancelled job.");
     error.statusCode = 409;
@@ -1203,7 +1205,7 @@ const updateJobStage = async (id, newStatus, accountId, userName = "System") => 
     await db.transaction(async (tx) => {
       const update = await tx.prepare(`
         UPDATE jobs SET status = ?, timeLogs = ?, timerStartedAt = ?, assignedTo = ?
-        WHERE id = ? AND account_id = ? AND status = ?
+        WHERE id = ? AND account_id = ? AND status = ? AND invoiceSendingAt IS NULL
       `).run(newStatus, JSON.stringify(timeLogs), timerStartedAt,
         assignedTo, id, accountId, job.status);
       if (update.changes !== 1) {
@@ -1216,14 +1218,15 @@ const updateJobStage = async (id, newStatus, accountId, userName = "System") => 
       });
     })();
   } else {
-  await db.prepare(`
+  const updated=await db.prepare(`
         UPDATE jobs SET 
             status = ?, 
             timeLogs = ?, 
             timerStartedAt = ?, 
             assignedTo = ?
-        WHERE id = ? AND account_id = ?
-    `).run(newStatus, JSON.stringify(timeLogs), timerStartedAt, assignedTo, id, accountId);
+        WHERE id = ? AND account_id = ? AND status = ? AND invoiceSendingAt IS NULL
+    `).run(newStatus, JSON.stringify(timeLogs), timerStartedAt, assignedTo, id, accountId,job.status);
+  if(updated.changes!==1)throw Object.assign(Error("Ticket or invoice dispatch changed; refresh before changing stage."),{statusCode:409});
   }
 
   // FFPRO cash sync is payment-ledger driven. A job status transition must
@@ -1882,10 +1885,14 @@ app.put("/api/jobs/:id", authenticateToken, requireAnyPagePermission("jobs"), as
                 quoteApproved = COALESCE(@quoteApproved, quoteApproved),
                 lineItems = @lineItems, deliverables = @deliverables, timerStartedAt = @timerStartedAt,
                 stageAssignments = @stageAssignments, timeLogs = @timeLogs
-            WHERE id = @id AND account_id = @account_id
+            WHERE id = @id AND account_id = @account_id AND invoiceSendingAt IS NULL
+              AND invoiceSentAt IS NOT DISTINCT FROM @expected_invoice_sent_at
+              AND quoteApproved IS NOT DISTINCT FROM @expected_quote_approved
         `);
-    await updateJob.run({
+    const updateResult=await updateJob.run({
       id,
+      expected_invoice_sent_at:existingJob.invoiceSentAt??null,
+      expected_quote_approved:existingJob.quoteApproved??null,
       title: title !== undefined ? title : existingJob.title,
       client: client !== undefined ? client : existingJob.client,
       description: description !== undefined ? description : existingJob.description || null,
@@ -1906,6 +1913,7 @@ app.put("/api/jobs/:id", authenticateToken, requireAnyPagePermission("jobs"), as
       stageAssignments: stageAssignments !== undefined ? stageAssignments ? JSON.stringify(stageAssignments) : null : existingJob.stageAssignments || null,
       timeLogs: finalTimeLogs !== undefined ? typeof finalTimeLogs === 'string' ? finalTimeLogs : JSON.stringify(finalTimeLogs) : existingJob.timeLogs || "[]"
     });
+    if(updateResult.changes!==1)return res.status(409).json({error:"Invoice or approved quote changed while saving. Refresh before editing."});
     if (tags) {
       await db.prepare('DELETE FROM job_tags WHERE job_id = ? AND account_id = ?').run(id, req.accountId);
       const insertTag = db.prepare('INSERT INTO job_tags (job_id, tag, account_id) VALUES (?, ?, ?)');
@@ -2300,71 +2308,26 @@ app.get("/api/jobs/:id/invoice.pdf", authenticateToken, requireAnyPagePermission
 });
 
 const invoiceEmailLimiter = rateLimit({ windowMs: 60_000, limit: 5, standardHeaders: "draft-7", legacyHeaders: false });
-app.post("/api/jobs/:id/send-invoice", authenticateToken, requireAnyPagePermission("invoices"), invoiceEmailLimiter, async (req, res) => {
-  let claim;
-  try{
-    // Validate and claim the exact current approved invoice under a job lock.
-    claim=await db.transaction(async tx=>{
-      const locked=await tx.prepare("SELECT id FROM jobs WHERE id=? AND account_id=? FOR UPDATE").get(req.params.id,req.accountId);
-      if(!locked)throw Object.assign(Error("Job not found"),{statusCode:404});
-      const context=await loadInvoiceContext(req.params.id,req.accountId,tx);
-      const {job,client}=context;
-      if(job.invoiceSentAt)throw Object.assign(Error("Invoice already issued; use a documented adjustment or resend process."),{statusCode:409});
-      if(!["review","invoiced","completed"].includes(job.status))throw Object.assign(Error("Job is not ready for invoicing."),{statusCode:409});
-      await assertInvoiceApproved(tx,context);
-      const recipient=invoiceRecipient(job,client);
-      const issue=validateInvoice({...job,status:"invoiced"},recipient);
-      if(issue)throw Object.assign(Error(issue),{statusCode:409});
-      const fp=invoiceDraftFingerprint(context),now=new Date().toISOString();
-      const existing=await tx.prepare("SELECT state FROM job_invoice_dispatches WHERE account_id=? AND job_id=?").get(req.accountId,job.id);
-      if(existing)throw Object.assign(Error("An invoice dispatch exists. Reconcile its delivery before attempting another send."),{statusCode:409});
-      await tx.prepare("INSERT INTO job_invoice_dispatches(account_id,job_id,fingerprint,recipient,state,started_at) VALUES(?,?,?,?,'sending',?)").run(req.accountId,job.id,fp,recipient,now);
-      await tx.prepare("UPDATE jobs SET invoiceSendingAt=? WHERE id=? AND account_id=?").run(now,job.id,req.accountId);
-      return {context,recipient,fp,now};
-    })();
-    const {context,recipient,fp,now}=claim,{job,client,settings,paidAmount}=context;
-    const issuedAt=job.invoiceIssuedAt||now;
-    const pdf=await renderInvoicePdf({job,client,settings,issuedAt,paidAmount});
-    const number=invoiceReference(job.id);
-    const amount=new Intl.NumberFormat("en-GB",{style:"currency",currency:settings.currency}).format(Number(job.amount));
-    const bcc=invoiceBccForWorkspace(settings,recipient);
-    const result=await sendInvoiceDocument({to:recipient,bcc,companyName:settings.name||"V79 Tiquet",number,title:job.title,amount,pdf,filename:number+".pdf"});
-    if(!result.success||result.skipped||!result.messageId){
-      // SMTP failure can occur after acceptance; do not assume it was unsent.
-      await db.prepare("UPDATE job_invoice_dispatches SET state=?,finished_at=? WHERE account_id=? AND job_id=? AND fingerprint=? AND state='sending'")
-        .run(result.skipped?"not_sent":"uncertain",new Date().toISOString(),req.accountId,job.id,fp);
-      return res.status(503).json({error:"Invoice dispatch requires reconciliation; no automatic retry."});
-    }
-    await db.transaction(async tx=>{
-      await tx.prepare("SELECT id FROM jobs WHERE id=? AND account_id=? FOR UPDATE").get(job.id,req.accountId);
-      const updated=await tx.prepare("UPDATE job_invoice_dispatches SET state='sent',provider_message_id=?,finished_at=? WHERE account_id=? AND job_id=? AND fingerprint=? AND state='sending'")
-        .run(String(result.messageId),new Date().toISOString(),req.accountId,job.id,fp);
-      if(updated.changes!==1)throw Error("Dispatch receipt state changed");
-      await tx.prepare("UPDATE jobs SET invoiceIssuedAt=COALESCE(invoiceIssuedAt,?),invoiceSentAt=?,invoiceSentTo=?,invoiceSendingAt=NULL WHERE id=? AND account_id=?")
-        .run(issuedAt,now,recipient,job.id,req.accountId);
-      await tx.prepare("INSERT INTO ticket_mail_outbound_refs(message_id,account_id,job_id,recipient,provider_receipt,recorded_at) VALUES(?,?,?,?,?,?)")
-        .run(String(result.messageId),req.accountId,job.id,recipient,String(result.messageId),now);
-      await tx.prepare('INSERT INTO activity_logs(id,job_id,action,timestamp,"user",account_id) VALUES(?,?,?,?,?,?)')
-        .run(uuidv4(),job.id,"Invoice "+number+" accepted by email provider",now,req.user.email||req.user.id,req.accountId);
-    })();
-    // The invoice was already issued and its provider receipt is durable.
-    // Stage updates may require reconciliation; never resend on stage error.
-    let lifecyclePending=false;
-    try{
-      const fresh=await db.prepare("SELECT * FROM jobs WHERE id=? AND account_id=?").get(job.id,req.accountId);
-      if(fresh.status==="review")await updateJobStage(job.id,"invoiced",req.accountId,req.user?.email||"Team");
-      if((await paymentPosition(db,req.accountId,job.id)).status==='settled')
-        await updateJobStage(job.id,"paid",req.accountId,req.user?.email||"Team");
-    }catch{lifecyclePending=true;}
-    return res.json({success:true,invoice:number,sentTo:recipient,sentAt:now,lifecyclePending});
-  }catch(error){
-    if(claim){
-      // Preserve the durable claim on every uncertain outcome, including crash after send.
-      await db.prepare("UPDATE job_invoice_dispatches SET state='uncertain',finished_at=? WHERE account_id=? AND job_id=? AND fingerprint=? AND state='sending'")
-        .run(new Date().toISOString(),req.accountId,req.params.id,claim.fp).catch(()=>{});
-    }
-    return workflowErrorResponse(res,error);
-  }
+async function finishInvoiceLifecycle(jobId,accountId,actor){
+ const fresh=await db.prepare("SELECT * FROM jobs WHERE id=? AND account_id=?").get(jobId,accountId);
+ if(fresh?.status==="review")await updateJobStage(jobId,"invoiced",accountId,actor);
+ if((await paymentPosition(db,accountId,jobId)).status==='settled')await updateJobStage(jobId,"paid",accountId,actor);
+}
+app.post("/api/jobs/:id/send-invoice",authenticateToken,requireAnyPagePermission("invoices"),invoiceEmailLimiter,async(req,res)=>{
+ try{return res.json(await dispatchApprovedInvoice({db,accountId:req.accountId,jobId:req.params.id,actor:req.user.id,loadContext:loadInvoiceContext,sendDocument:sendInvoiceDocument,afterIssue:finishInvoiceLifecycle}));}
+ catch(error){return workflowErrorResponse(res,error);}
+});
+app.get("/api/jobs/:id/invoice-dispatch",authenticateToken,requireAnyPagePermission("invoices"),async(req,res)=>{
+ try{res.setHeader("Cache-Control","no-store");return res.json(await invoiceDispatchStatus(db,req.accountId,req.params.id));}
+ catch(error){return workflowErrorResponse(res,error);}
+});
+app.post("/api/jobs/:id/invoice-dispatch/reconcile",authenticateToken,requireAdmin,async(req,res)=>{
+ try{
+  const result=await reconcileInvoiceDispatch(db,{accountId:req.accountId,jobId:req.params.id,actor:req.user.id,fingerprint:req.body?.fingerprint,action:req.body?.action,messageId:req.body?.messageId,evidenceReference:req.body?.evidenceReference});
+  let lifecyclePending=false;
+  if(result.state==='sent')try{await finishInvoiceLifecycle(req.params.id,req.accountId,req.user.id);}catch{lifecyclePending=true;}
+  return res.json({...result,lifecyclePending});
+ }catch(error){return workflowErrorResponse(res,error);}
 });
 
 // Send portal link email

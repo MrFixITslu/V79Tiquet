@@ -18,6 +18,7 @@ export function invoiceDraftFingerprint({job,client,settings,paidAmount}) {
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient))reject("Record valid invoice recipient",422);
   return createHash("sha256").update(JSON.stringify([
     job.account_id,job.id,job.clientId||null,job.client,recipient,
+    client?.name||null,client?.company||null,client?.address||null,
     moneyMinor(Number(job.amount)),currency,job.title,job.description,job.lineItems,
     job.invoiceNotes,job.depositPolicy,moneyMinor(Number(paidAmount||0)),
     settings?.name,settings?.address,settings?.email,settings?.phone,
