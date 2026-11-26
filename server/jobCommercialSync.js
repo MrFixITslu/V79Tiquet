@@ -1,13 +1,19 @@
+import {settlementPosition} from './paymentReconciliation.js';
 import {createHash} from 'node:crypto';
 const cents=v=>Number.isFinite(Number(v))&&v!==null?Math.round(Number(v)*100):null;
 export function commercialSnapshot(row){
  const finance=row.commercial_snapshot;
  if(!finance||!['XCD','USD'].includes(finance.currency)||cents(row.amount)!==finance.agreedValueMinor||!row.quoteApproved)return null;
- const paidMinor=cents(row.paid),agreedValueMinor=finance.agreedValueMinor;
+ const agreedValueMinor=finance.agreedValueMinor;
+ let settlement=null;
+ if(row.gross_minor!==undefined){
+  try{settlement=settlementPosition({grossMinor:Number(row.gross_minor),refundMinor:Number(row.refund_minor),creditMinor:Number(row.credit_minor),adjustmentRevision:Number(row.adjustment_revision),agreedValueMinor});}catch{return null}
+ }
+ const paidMinor=settlement?settlement.paidMinor:cents(row.paid);
  if(paidMinor===null||paidMinor<0||!Number.isSafeInteger(paidMinor)||row.status==='cancelled')return null;
  let stage;
  if(row.status==='paid'){
-  if(!row.accepted_at||paidMinor<agreedValueMinor||(agreedValueMinor>0&&!row.invoiceSentAt))return null;
+  if(!row.accepted_at||(settlement?settlement.status!=='settled'&&settlement.adjustmentRevision===0&&settlement.status!=='overpayment':paidMinor<agreedValueMinor)||(agreedValueMinor>0&&!row.invoiceSentAt))return null;
   stage='Paid';
  }else if(row.invoiceSentAt&&row.accepted_at)stage='Invoiced';
  else if(['review','invoiced','completed'].includes(row.status))stage='Awaiting Acceptance';
@@ -19,14 +25,19 @@ export function commercialSnapshot(row){
  return {organizationId:row.hub_organization_id,jobId:row.job_id,projectId:row.project_id,approvalId:row.event_id,
   stage,currency:finance.currency,agreedValueMinor,paidMinor,depositPolicy,
   depositMinor:depositPolicy==='review_pending'?null:depositPolicy==='waived'?0:Math.round(agreedValueMinor/5),
-  acceptedAt:row.accepted_at||null,invoiceIssuedAt:row.invoiceSentAt||null};
+  acceptedAt:row.accepted_at||null,invoiceIssuedAt:row.invoiceSentAt||null,...(settlement?{settlement}: {})};
 }
 const stageRank=['Approved','In Progress','Awaiting Acceptance','Invoiced','Paid'];
 export function canSupersedeCommercialSnapshot(prior,next){
  if(!prior)return true;
  if(!next||!stageRank.includes(prior.stage)||!stageRank.includes(next.stage)||stageRank.indexOf(next.stage)<stageRank.indexOf(prior.stage))return false;
  if(['organizationId','jobId','projectId','approvalId','currency','agreedValueMinor'].some(k=>prior[k]!==next[k]))return false;
- if(!Number.isSafeInteger(prior.paidMinor)||!Number.isSafeInteger(next.paidMinor)||next.paidMinor<prior.paidMinor)return false;
+ if(!Number.isSafeInteger(prior.paidMinor)||!Number.isSafeInteger(next.paidMinor))return false;
+ if(next.settlement){
+  const a=prior.settlement||{grossMinor:prior.paidMinor,refundMinor:0,creditMinor:0,adjustmentRevision:0},b=next.settlement;
+  if(b.grossMinor<a.grossMinor||b.refundMinor<a.refundMinor||b.creditMinor<a.creditMinor||b.adjustmentRevision<a.adjustmentRevision)return false;
+  if((b.refundMinor!==a.refundMinor||b.creditMinor!==a.creditMinor)&&b.adjustmentRevision<=a.adjustmentRevision)return false;
+ }else if(prior.settlement||next.paidMinor<prior.paidMinor)return false;
  if(prior.acceptedAt&&prior.acceptedAt!==next.acceptedAt)return false;
  if(prior.invoiceIssuedAt&&prior.invoiceIssuedAt!==next.invoiceIssuedAt)return false;
  if(prior.depositPolicy!=='review_pending'&&(prior.depositPolicy!==next.depositPolicy||prior.depositMinor!==next.depositMinor))return false;
@@ -40,7 +51,7 @@ export async function sweepCommercialStages({db,baseUrl,secret,fetchImpl=fetch})
   const locked=(await tx.query("SELECT pg_try_advisory_xact_lock(hashtext('v79-commercial-snapshot-sweep')) AS locked")).rows[0]?.locked;
   if(locked!==true)return {busy:true,held:0};
   let held=0;
- const rows=(await tx.query("SELECT p.account_id,p.job_id,p.project_id,p.event_id,p.commercial_snapshot,a.hub_organization_id,j.status,j.quoteApproved,j.amount,j.depositPolicy,j.invoiceSentAt,d.accepted_at,(SELECT COALESCE(SUM(x.amount),0) FROM payments x WHERE x.account_id=j.account_id AND x.jobId=j.id AND x.status='recorded') AS paid FROM tiquet_planning_outbox p JOIN jobs j ON j.id=p.job_id AND j.account_id=p.account_id JOIN accounts a ON a.id=p.account_id LEFT JOIN job_delivery_acceptance d ON d.job_id=j.id AND d.account_id=j.account_id WHERE p.status='sent' AND p.project_id IS NOT NULL AND a.hub_organization_id IS NOT NULL")).rows;
+ const rows=(await tx.query("SELECT p.account_id,p.job_id,p.project_id,p.event_id,p.commercial_snapshot,a.hub_organization_id,j.status,j.quoteApproved,j.amount,j.depositPolicy,j.invoiceSentAt,d.accepted_at,m.gross_minor,m.refund_minor,m.credit_minor,m.adjustment_revision FROM tiquet_planning_outbox p JOIN jobs j ON j.id=p.job_id AND j.account_id=p.account_id JOIN accounts a ON a.id=p.account_id JOIN job_payment_positions m ON m.account_id=j.account_id AND m.job_id=j.id LEFT JOIN job_delivery_acceptance d ON d.job_id=j.id AND d.account_id=j.account_id WHERE p.status='sent' AND p.project_id IS NOT NULL AND a.hub_organization_id IS NOT NULL")).rows;
  for(const row of rows){
   const payload=commercialSnapshot(row);if(!payload){held++;continue;}
   const prior=(await tx.query("SELECT payload FROM job_commercial_snapshots WHERE account_id=$1 AND job_id=$2 FOR UPDATE",[row.account_id,row.job_id])).rows[0]?.payload;

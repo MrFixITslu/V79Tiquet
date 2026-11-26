@@ -26,16 +26,17 @@ export async function sendTiquetPlanningClosure({
     return {kind:'disabled'};
   const record=(await db.query(
     'SELECT a.hub_organization_id AS "organizationId",j.status,j.amount,j.invoiceSentAt AS "invoiceSentAt",d.accepted_at AS "acceptedAt",'+
-    "(SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.jobId=j.id AND p.account_id=j.account_id AND p.status='recorded') AS paid "+
+    "((m.gross_minor-m.refund_minor)/100.0) AS paid,((m.agreed_minor-m.credit_minor)/100.0) AS effective_due "+
     'FROM tiquet_planning_closure_outbox c '+
     'JOIN accounts a ON a.id=c.account_id '+
     'JOIN jobs j ON j.id=c.job_id AND j.account_id=c.account_id '+
+    'JOIN job_payment_positions m ON m.account_id=j.account_id AND m.job_id=j.id '+
     'LEFT JOIN job_delivery_acceptance d ON d.job_id=j.id AND d.account_id=j.account_id '+
     'WHERE c.account_id=$1 AND c.job_id=$2 AND c.project_id=$3',
     [row.accountId,row.jobId,row.projectId])).rows[0];
   if(!record?.organizationId)return {kind:'retry',reason:'No provisioned organisation'};
-  const due=Number(record.amount),paid=Number(record.paid);
-  if(record.status!=='paid'||!record.acceptedAt||record.amount==null||!Number.isFinite(due)||due<0||!Number.isFinite(paid)||Math.round(paid*100)<Math.round(due*100)||(due>0&&!record.invoiceSentAt))
+  const due=Number(record.effective_due??record.amount),paid=Number(record.paid);
+  if(record.status!=='paid'||!record.acceptedAt||record.amount==null||!Number.isFinite(due)||due<0||!Number.isFinite(paid)||Math.round(paid*100)!==Math.round(due*100)||(due>0&&!record.invoiceSentAt))
     return {kind:'retry',reason:'Accepted delivery, issued invoice and full settlement required'};
   try{await assertMaterialsResolved(db,row.accountId,row.jobId)}
   catch{return {kind:'retry',reason:'Materials and actual material costs require reconciliation before closure'}}

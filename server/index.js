@@ -1,3 +1,4 @@
+import {settlementPosition,paymentPosition,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
 import {startTiquetDashboard} from "./tiquet-dashboard-outbox.mjs";
 import { isApprovedWebsiteConversion, isVersionedApprovedConversion } from "./websiteIntakeContract.js";
 import { persistApprovedConversion, ConversionConflict } from "./approvedConversion.js";
@@ -1072,124 +1073,29 @@ async function getActivePortalJob(token) {
 }
 
 async function recordedPaymentTotal(jobId, accountId) {
-  const row = await db.prepare(
-    "SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE jobId = ? AND account_id = ? AND status = 'recorded'"
-  ).get(jobId, accountId);
-  return Number(row?.total || 0);
+  return (await paymentPosition(db,accountId,jobId)).paidMinor/100;
 }
 
 async function paymentSummary(job) {
-  const paidAmount = await recordedPaymentTotal(job.id, job.account_id);
-  const totalAmount = Math.max(0, Number(job.amount || 0));
-  return {
-    paidAmount,
-    outstandingAmount: Math.max(0, totalAmount - paidAmount),
-    fullyPaid: totalAmount > 0 && paidAmount + 0.005 >= totalAmount
-  };
+  const p=await paymentPosition(db,job.account_id,job.id);
+  return {...p,paidAmount:p.paidMinor/100,outstandingAmount:p.outstandingMinor/100,
+    fullyPaid:p.status==='settled'&&Number(job.amount)>0};
 }
 
 async function recordVerifiedWipayPayment(job, order) {
-  const transactionId = String(order?.providerTransactionId || "").trim().slice(0, 120);
-  const amount = Number(order?.amount);
-  if (!transactionId || !Number.isFinite(amount) || amount <= 0) {
-    const error = new Error("Verified WiPay order is missing payment details.");
-    error.code = "INVALID_VERIFIED_PAYMENT";
-    throw error;
+  const r=await persistVerifiedProviderPayment(db,{accountId:job.account_id,jobId:job.id,order});
+  if(!r.duplicate){
+    await safeQueuePlatformEvent({accountId:job.account_id,type:"payment.recorded",subjectId:r.id,correlationId:r.ffproEventId,occurredAt:order.paidAt,
+      payload:{jobId:job.id,title:job.title,amount:order.amount,currency:order.currency,method:"card_external",reference:order.providerTransactionId,provider:"wipay",billingOrderId:order.id}});
+    triggerFfproPaymentSync(r.id,job.account_id).catch(err=>logger.error("Provider payment sync requires reconciliation",{code:err?.code||"SYNC"}));
   }
-  if (order.providerEnvironment !== "live") {
-    const error = new Error("WiPay sandbox payment verified. Test payments are not posted to the Tiquet cash ledger.");
-    error.code = "SANDBOX_PAYMENT_VERIFIED";
-    error.status = 409;
-    throw error;
+  if(r.position.status==='settled'&&["invoiced","completed"].includes(r.job.status)&&r.job.invoiceSentAt){
+    try{await updateJobStage(job.id,"paid",job.account_id,"WiPay via V79 Billing");}
+    catch(error){logger.warn("Payment recorded; lifecycle requires reconciliation",{jobId:job.id});}
   }
-
-  const existing = await db.prepare(
-    "SELECT * FROM payments WHERE account_id = ? AND jobId = ? AND reference = ? AND status = 'recorded' LIMIT 1"
-  ).get(job.account_id, job.id, transactionId);
-  if (existing) {
-    const refreshedJob = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(job.id, job.account_id);
-    return { payment: existing, job: refreshedJob, summary: await paymentSummary(refreshedJob), alreadyRecorded: true };
-  }
-
-  const jobValue = Math.max(0, Number(job.amount || 0));
-  if (jobValue <= 0) {
-    const error = new Error("Set the invoice amount before recording a gateway payment.");
-    error.code = "JOB_AMOUNT_REQUIRED";
-    error.status = 409;
-    throw error;
-  }
-
-  const alreadyPaid = await recordedPaymentTotal(job.id, job.account_id);
-  const id = uuidv4();
-  const recordedAt = new Date().toISOString();
-  const receivedAt = order.paidAt || recordedAt;
-  const ffproEventId = generateEventId();
-  await db.prepare(`
-    INSERT INTO payments
-      (id, jobId, amount, method, reference, note, receivedAt, recordedAt, recordedBy, status, ffproSyncStatus, ffproEventId, account_id)
-    VALUES (?, ?, ?, 'card_external', ?, ?, ?, ?, 'WiPay via V79 Billing', 'recorded', 'pending', ?, ?)
-  `).run(
-    id,
-    job.id,
-    amount,
-    transactionId,
-    `Verified V79 Billing order ${order.id}`,
-    receivedAt,
-    recordedAt,
-    ffproEventId,
-    job.account_id
-  );
-
-  const totalPaid = alreadyPaid + amount;
-      const terms = depositTerms(job);
-    const depositThreshold = terms.amount;
-  if (depositThreshold > 0 && totalPaid + 0.005 >= depositThreshold && !job.depositPaid) {
-    await db.prepare("UPDATE jobs SET depositPaid = 1 WHERE id = ? AND account_id = ?").run(job.id, job.account_id);
-  }
-
-  const overpayment = Math.max(0, totalPaid - jobValue);
-  await db.prepare(
-    "INSERT INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (?, ?, ?, ?, ?, ?)"
-  ).run(
-    uuidv4(),
-    job.id,
-    `WiPay payment verified: ${amount.toFixed(2)} (${transactionId})${overpayment > 0.005 ? ` — overpayment ${overpayment.toFixed(2)} requires review` : ""}`,
-    recordedAt,
-    "WiPay via V79 Billing",
-    job.account_id
-  );
-
-  await safeQueuePlatformEvent({
-    accountId: job.account_id,
-    type: "payment.recorded",
-    subjectId: id,
-    correlationId: ffproEventId,
-    occurredAt: receivedAt,
-    payload: {
-      jobId: job.id,
-      title: job.title,
-      amount,
-      currency: order.currency,
-      method: "card_external",
-      reference: transactionId,
-      provider: "wipay",
-      billingOrderId: order.id,
-    }
-  });
-
-  if (totalPaid + 0.005 >= jobValue && ["invoiced", "completed"].includes(job.status) && job.invoiceSentAt) {
-    try {await assertDeliveryAccepted(db,job.account_id,job.id);
-      await updateJobStage(job.id, "paid", job.account_id, "WiPay via V79 Billing");
-    } catch(error){logger.warn("Payment recorded; lifecycle requires reconciliation",{jobId:job.id});}
-  }
-
-  triggerFfproPaymentSync(id, job.account_id).catch(err => {
-    logger.error(`[FFPRO Gateway] Unexpected error syncing WiPay payment ${id}: ${err.message}`);
-  });
-
-  const payment = await db.prepare("SELECT * FROM payments WHERE id = ? AND account_id = ?").get(id, job.account_id);
-  const refreshedJob = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(job.id, job.account_id);
-  return { payment, job: refreshedJob, summary: await paymentSummary(refreshedJob), alreadyRecorded: false, overpayment };
+  const payment=await db.prepare("SELECT * FROM payments WHERE id=? AND account_id=?").get(r.id,job.account_id);
+  const refreshedJob=await db.prepare("SELECT * FROM jobs WHERE id=? AND account_id=?").get(job.id,job.account_id);
+  return {payment,job:refreshedJob,summary:await paymentSummary(refreshedJob),alreadyRecorded:r.duplicate,overpayment:r.position.overpaidMinor/100};
 }
 
 async function safeQueuePlatformEvent(event) {
@@ -1243,8 +1149,8 @@ const updateJobStage = async (id, newStatus, accountId, userName = "System") => 
     if(job.quoteApproved||plan)await assertMaterialsResolved(db,accountId,id);
   }
   if (newStatus === "paid" && job.status !== "paid" && Number(job.amount || 0) > 0) {
-    const paidAmount = await recordedPaymentTotal(id, accountId);
-    if (paidAmount + 0.005 < Number(job.amount || 0)) {
+    const position=await paymentPosition(db,accountId,id);
+    if (position.status!=='settled') {
       const paymentError = new Error("Record the customer payment before marking this job as paid.");
       paymentError.statusCode = 409;
       paymentError.code = "PAYMENT_REQUIRED";
@@ -1953,8 +1859,8 @@ app.put("/api/jobs/:id", authenticateToken, requireAnyPagePermission("jobs"), as
     // close the lifecycle as Paid in the same transition. Unpaid completed work
     // stays Completed until a payment is recorded from the Invoices screen.
     if (finalStatus === "completed" && Number(existingJob.amount || 0) > 0) {
-      const paidAmount = await recordedPaymentTotal(id, req.accountId);
-      if (paidAmount + 0.005 >= Number(existingJob.amount || 0)) {
+      const position=await paymentPosition(db,req.accountId,id);
+      if(position.status==='settled'){
         finalStatus = "paid";
       }
     }
@@ -2229,7 +2135,7 @@ app.post("/api/jobs/:id/cancel", authenticateToken, requireAnyPagePermission("jo
     const job = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(req.params.id, req.accountId);
     if (!job) return res.status(404).json({ error: "Job not found" });
     if (job.status === "cancelled") return res.status(409).json({ error: "Ticket already cancelled.", code: "ALREADY_CANCELLED" });
-    if (["invoiced", "completed", "paid"].includes(job.status) || (await recordedPaymentTotal(job.id, req.accountId)) > 0) {
+    if (["invoiced", "completed", "paid"].includes(job.status) || (await paymentPosition(db,req.accountId,job.id)).grossMinor > 0) {
       return res.status(409).json({ error: "This job has billing or completed work. Review an adjustment or refund before cancellation.", code: "BILLING_REVIEW_REQUIRED" });
     }
     const plan=await db.prepare("SELECT 1 FROM job_material_plans WHERE account_id=? AND job_id=?").get(req.accountId,job.id);
@@ -2275,8 +2181,7 @@ async function loadInvoiceContext(id, accountId, executor=db) {
   if (!job) return null;
   const client = job.clientId ? await executor.prepare("SELECT * FROM clients WHERE id = ? AND account_id = ?").get(job.clientId, accountId) : null;
   const settings = await executor.prepare("SELECT * FROM settings WHERE account_id = ? LIMIT 1").get(accountId);
-  const total=await executor.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE jobId=? AND account_id=? AND status='recorded'").get(job.id,accountId);
-  const paidAmount=Number(total?.total||0);
+  const paidAmount=(await paymentPosition(executor,accountId,job.id)).paidMinor/100;
   return { job, client, settings: settings || {}, paidAmount };
 }
 
@@ -2448,7 +2353,7 @@ app.post("/api/jobs/:id/send-invoice", authenticateToken, requireAnyPagePermissi
     try{
       const fresh=await db.prepare("SELECT * FROM jobs WHERE id=? AND account_id=?").get(job.id,req.accountId);
       if(fresh.status==="review")await updateJobStage(job.id,"invoiced",req.accountId,req.user?.email||"Team");
-      if(await recordedPaymentTotal(job.id,req.accountId)+0.005>=Number(job.amount))
+      if((await paymentPosition(db,req.accountId,job.id)).status==='settled')
         await updateJobStage(job.id,"paid",req.accountId,req.user?.email||"Team");
     }catch{lifecyclePending=true;}
     return res.json({success:true,invoice:number,sentTo:recipient,sentAt:now,lifecyclePending});
@@ -2585,20 +2490,10 @@ app.get("/api/payments/summary", authenticateToken, requireAnyPagePermission("da
       WHERE account_id = ?
     `).get(req.accountId);
 
-    const outstanding = await db.prepare(`
-      SELECT COALESCE(SUM(GREATEST(COALESCE(j.amount, 0) - COALESCE(p.paid, 0), 0)), 0) AS total
-      FROM jobs j
-      LEFT JOIN (
-        SELECT jobId, SUM(amount) AS paid
-        FROM payments
-        WHERE account_id = ? AND status = 'recorded'
-        GROUP BY jobId
-      ) p ON p.jobId = j.id
-      WHERE j.account_id = ? AND j.status IN ('invoiced', 'completed')
-    `).get(req.accountId, req.accountId);
+    const outstanding=await db.prepare("SELECT COALESCE(SUM(GREATEST(p.agreed_minor-p.credit_minor-p.gross_minor+p.refund_minor,0)),0)/100.0 AS total FROM job_payment_positions p JOIN jobs j ON j.id=p.job_id AND j.account_id=p.account_id WHERE p.account_id=? AND j.status IN ('invoiced','completed','paid')").get(req.accountId);
 
     res.json({
-      received: Number(totals?.received || 0),
+      received: Number((await db.prepare("SELECT COALESCE(SUM(gross_minor-refund_minor),0) AS net FROM job_payment_positions WHERE account_id=?").get(req.accountId)).net)/100,
       count: Number(totals?.count || 0),
       outstandingInvoices: Number(outstanding?.total || 0)
     });
@@ -2650,6 +2545,31 @@ app.post("/api/jobs/:id/review-deposit-policy",
   }
 });
 
+app.get("/api/payments/positions",authenticateToken,requireAnyPagePermission("invoices"),async(req,res)=>{
+ try{
+  const rows=(await db.query("SELECT job_id,gross_minor,refund_minor,credit_minor,adjustment_revision,agreed_minor FROM job_payment_positions WHERE account_id=$1",[req.accountId])).rows;
+  res.setHeader("Cache-Control","no-store");
+  return res.json(rows.map(r=>({jobId:r.job_id,...settlementPosition({grossMinor:Number(r.gross_minor),refundMinor:Number(r.refund_minor),creditMinor:Number(r.credit_minor),adjustmentRevision:Number(r.adjustment_revision),agreedValueMinor:Number(r.agreed_minor)})})));
+ }catch(e){return workflowErrorResponse(res,e);}
+});
+app.get("/api/jobs/:id/payment-adjustments",authenticateToken,requireAdmin,async(req,res)=>{
+ try{
+  const position=await paymentPosition(db,req.accountId,req.params.id);
+  const rows=await db.prepare("SELECT id,kind,payment_id,amount_minor,currency,evidence_reference,reason,fingerprint,state,proposed_by,proposed_at,approved_by,approved_at FROM payment_adjustments WHERE account_id=? AND job_id=? ORDER BY proposed_at,id").all(req.accountId,req.params.id);
+  res.setHeader("Cache-Control","no-store");return res.json({position,adjustments:rows});
+ }catch(e){return workflowErrorResponse(res,e);}
+});
+app.post("/api/jobs/:id/payment-adjustments",authenticateToken,requireAdmin,async(req,res)=>{
+ try{
+  const b=req.body||{};
+  return res.status(201).json(await proposePaymentAdjustment(db,{accountId:req.accountId,jobId:req.params.id,actor:req.user.id,requestId:b.requestId,kind:b.kind,paymentId:b.paymentId??null,amountMinor:b.amountMinor,currency:b.currency,evidenceReference:b.evidenceReference,reason:b.reason}));
+ }catch(e){return workflowErrorResponse(res,e);}
+});
+app.post("/api/jobs/:id/payment-adjustments/:adjustmentId/approve",authenticateToken,requireAdmin,async(req,res)=>{
+ try{return res.json(await approvePaymentAdjustment(db,{accountId:req.accountId,jobId:req.params.id,actor:req.user.id,adjustmentId:req.params.adjustmentId,expectedFingerprint:req.body?.fingerprint}));}
+ catch(e){return workflowErrorResponse(res,e);}
+});
+
 app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"), async (req, res) => {
   const body = sanitizeObject(req.body || {});
   const jobId = String(body.jobId || "").trim();
@@ -2680,6 +2600,11 @@ app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"
       if(!Number.isFinite(jobValue)||jobValue<=0)reject(409,"JOB_AMOUNT_REQUIRED","Record the agreed job amount first.");
       const settings=await tx.prepare("SELECT currency FROM settings WHERE account_id=?").get(req.accountId);
       if(!["XCD","USD"].includes(settings?.currency))reject(409,"CURRENCY_REQUIRED","Record the actual workspace currency.");
+      if(method==="card_external"&&reference){
+        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['wipay:transaction:'+reference]);
+        const provider=await tx.prepare("SELECT payment_id FROM verified_provider_payment_receipts WHERE provider_transaction_id=?").get(reference);
+        if(provider)reject(409,"PROVIDER_REFERENCE_CONFLICT","Provider receipt already recorded; reconcile before proceeding.");
+      }
       if(method==="bank_transfer"){
         // Account-wide lock prevents one bank reference being posted to two jobs.
         await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(JSON.stringify([req.accountId,"bank_transfer",reference]));
@@ -2690,21 +2615,22 @@ app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"
           return {job,id:duplicate.id,duplicate:true};
         }
       }
-      const paid=await tx.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE jobId=? AND account_id=? AND status='recorded'").get(job.id,req.accountId);
-      const alreadyPaidMinor=moneyMinor(Number(paid.total));
-      const amountMinor=moneyMinor(amount),valueMinor=moneyMinor(jobValue);
+      const position=await paymentPosition(tx,req.accountId,job.id);
+      const alreadyPaidMinor=position.paidMinor;
+      const amountMinor=moneyMinor(amount),valueMinor=position.invoiceMinor;
+      if(position.status==='overpayment')reject(409,"OVERPAYMENT_REVIEW","Reconcile existing overpayment before recording a new manual payment.");
       if(alreadyPaidMinor>=valueMinor)reject(409,"ALREADY_PAID","Job is already fully paid.");
       if(amountMinor>valueMinor-alreadyPaidMinor)reject(409,"OVERPAYMENT","Payment exceeds outstanding balance.");
       const id=uuidv4(),recordedAt=new Date().toISOString(),ffproEventId=generateEventId();
-      await tx.prepare(`INSERT INTO payments (id,jobId,amount,method,reference,note,receivedAt,recordedAt,recordedBy,status,ffproSyncStatus,ffproEventId,account_id)
-        VALUES (?,?,?,?,?,?,?,?,?,'recorded','pending',?,?)`).run(id,job.id,amount,method,reference,note,receivedAt.toISOString(),recordedAt,req.user?.email||req.user?.id,ffproEventId,req.accountId);
+      await tx.prepare(`INSERT INTO payments (id,jobId,amount,method,reference,note,receivedAt,recordedAt,recordedBy,status,ffproSyncStatus,ffproEventId,account_id,payment_currency)
+        VALUES (?,?,?,?,?,?,?,?,?,'recorded','pending',?,?,?)`).run(id,job.id,amount,method,reference,note,receivedAt.toISOString(),recordedAt,req.user?.email||req.user?.id,ffproEventId,req.accountId,settings.currency);
       const totalPaid=(alreadyPaidMinor+amountMinor)/100;
       const terms=depositTerms(job);
       if(terms.amount>0&&totalPaid+0.005>=terms.amount&&!job.depositPaid)
         await tx.prepare("UPDATE jobs SET depositPaid=1 WHERE id=? AND account_id=?").run(job.id,req.accountId);
       await tx.prepare('INSERT INTO activity_logs (id,job_id,action,timestamp,"user",account_id) VALUES (?,?,?,?,?,?)')
         .run(uuidv4(),job.id,`Payment recorded: ${amount.toFixed(2)} via ${method.replace(/_/g," ")}`,recordedAt,req.user?.email||req.user?.id,req.accountId);
-      return {job,id,ffproEventId,totalPaid,jobValue,duplicate:false};
+      return {job,id,ffproEventId,totalPaid,jobValue:valueMinor/100,duplicate:false};
     })();
     const {job,id,ffproEventId,totalPaid,jobValue}=result;
     if(result.duplicate){
@@ -4148,11 +4074,12 @@ async function startPortalWipayCheckout(req, res, paymentKind) {
       getSettingsForPortal(job.account_id),
     ]);
     if (!account?.hub_organization_id) return res.status(409).json({ error: "This workspace is not linked to V79 Hub billing.", code: "HUB_BILLING_LINK_REQUIRED" });
+    if(summary.status==='overpayment')return res.status(409).json({error:'Payment reconciliation required.',code:'OVERPAYMENT_REVIEW'});
     if (summary.fullyPaid || summary.outstandingAmount <= 0.005) return res.status(409).json({ error: "This invoice is already fully paid.", code: "ALREADY_PAID" });
     if (paymentKind === "deposit" && !job.quoteApproved) {
       return res.status(409).json({ error: "Approve the quote before paying the project deposit.", code: "QUOTE_APPROVAL_REQUIRED" });
     }
-    if (paymentKind === "final" && !["invoiced", "completed"].includes(job.status)) {
+    if (paymentKind === "final" && (!["invoiced", "completed","paid"].includes(job.status)||!job.invoiceSentAt)) {
       return res.status(409).json({ error: "The final balance becomes payable after the job is invoiced.", code: "INVOICE_NOT_READY" });
     }
 
