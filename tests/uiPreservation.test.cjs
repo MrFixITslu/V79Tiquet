@@ -14,8 +14,13 @@ test('legacy ticket cancellation, reopening and due-date editing are present', (
   has(server, '"/api/jobs/:id/cancel"', '"/api/jobs/:id/reopen"', '"/api/jobs/:id/due-date"');
 });
 test('invoice email, PDF, BCC and FFPRO deposit decision controls coexist', () => {
-  has(source('src/components/Invoices.tsx'), '"/send-invoice"', '"/invoice.pdf"', 'Email Invoice', 'Resend Invoice',
+  const invoice=source('src/components/Invoices.tsx');
+  // The newer approved-draft workflow deliberately prevents repeat issuance.
+  has(invoice, '"/send-invoice"', '"/invoice.pdf"', '"/invoice-draft"', '"/approve-invoice"',
+      'Review draft', 'Approve draft', 'Email approved invoice', 'Invoice issued', 'Dispatch status',
+      'disabled={Boolean(job.invoiceSentAt) || sendingInvoiceId === job.id}',
       'Review deposit decisions', 'review-deposit-policy');
+  has(source('server/invoiceDispatch.js'), 'if(job.invoiceSentAt)fail', 'Invoice already issued');
   has(source('src/components/Settings.tsx'), 'Invoice copy (BCC)', 'invoiceCopyEmail');
   has(source('server/billingOptions.js'), 'invoiceBccForWorkspace', 'normalizeInvoiceCopyEmail');
   has(source('src/types.ts'), 'invoiceCopyEmail', 'depositPolicy');
