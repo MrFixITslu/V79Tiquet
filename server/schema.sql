@@ -616,3 +616,14 @@ CREATE TABLE IF NOT EXISTS job_invoice_dispatch_reconciliations(
  action TEXT NOT NULL CHECK(action IN ('confirm_accepted','release_not_sent')),
  evidence_reference TEXT NOT NULL,actor TEXT NOT NULL,recorded_at TEXT NOT NULL
 );
+
+-- Signed provider notices are review references only, never trusted sender evidence.
+CREATE TABLE IF NOT EXISTS support_mail_notices (
+ inbox_id TEXT NOT NULL,email_id TEXT NOT NULL,thread_id TEXT NOT NULL,
+ account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+ fingerprint TEXT NOT NULL,received_at TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'manual_review' CHECK(state='manual_review'),
+ PRIMARY KEY(inbox_id,email_id)
+);
+CREATE INDEX IF NOT EXISTS support_mail_notices_account_idx
+ ON support_mail_notices(account_id,inbox_id,received_at DESC,email_id DESC);

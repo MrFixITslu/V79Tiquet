@@ -1,4 +1,5 @@
 import {dispatchApprovedInvoice,invoiceDispatchStatus,reconcileInvoiceDispatch} from "./invoiceDispatch.js";
+import {mountSupportInbox,supportInboxConfig} from "./supportInboxNotice.mjs";
 import {settlementPosition,paymentPosition,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
 import {startTiquetDashboard} from "./tiquet-dashboard-outbox.mjs";
 import { isApprovedWebsiteConversion, isVersionedApprovedConversion } from "./websiteIntakeContract.js";
@@ -613,6 +614,7 @@ app.use(SENTINEL_PATH, createSentinelIngestRouter({
   db,config:sentinelIngestConfig,authorizeService:sentinelHubServiceChecker,
   authorizeApprover:sentinelNocApproverChecker
 }));
+mountSupportInbox(app,{db,config:supportInboxConfig(process.env),authenticateToken,requireAdmin});
 app.use("/api/platform", platformRoutes);
 
 // FFPRO planning-ready callback: an authenticated and tenant-bound transition.
