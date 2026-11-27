@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { Job, Employee, JobNote, Client, BusinessSettings } from "../types";
 import { formatMoney } from "../currency";
 import { api } from "../api";
+import {JobMaterialsPanel} from "./JobMaterialsPanel";
 import { AgentReplyDraftPanel } from "./AgentReplyDraftPanel";
 import { WebsiteEnquiryConfirmation } from "./WebsiteEnquiryConfirmation";
 import {
@@ -45,6 +46,29 @@ export function JobDetailModal({
   onChanged?: () => Promise<void>;
   canConfirmCustomer?: boolean;
 }) {
+  const [delivery,setDelivery]=useState<{submissionId:string;evidenceReference:string;submittedAt:string;acceptedAt:string|null}|null>(null);
+  const [deliveryLoaded,setDeliveryLoaded]=useState(false);
+  const [deliveryEvidence,setDeliveryEvidence]=useState("");
+  const [deliveryBusy,setDeliveryBusy]=useState(false);
+  const [deliveryError,setDeliveryError]=useState("");
+  useEffect(()=>{
+    let active=true;setDeliveryLoaded(false);setDelivery(null);setDeliveryEvidence("");setDeliveryError("");
+    api.get<{delivery:typeof delivery}>("/jobs/"+encodeURIComponent(job.id)+"/commercial-status")
+      .then(result=>{if(active){setDelivery(result.delivery);setDeliveryLoaded(true);}})
+      .catch(e=>{if(active)setDeliveryError(e instanceof Error?e.message:"Delivery state unavailable.");});
+    return()=>{active=false;};
+  },[job.id,job.status]);
+  const submitDeliveryEvidence=async()=>{
+    if(deliveryBusy||!deliveryLoaded||!deliveryEvidence.trim())return;
+    setDeliveryBusy(true);setDeliveryError("");
+    try{
+      await api.post("/jobs/"+encodeURIComponent(job.id)+"/submit-delivery",{evidenceReference:deliveryEvidence.trim()});
+      const r=await api.get<{delivery:typeof delivery}>("/jobs/"+encodeURIComponent(job.id)+"/commercial-status");
+      setDelivery(r.delivery);
+      if(onChanged)await onChanged();
+    }catch(e){setDeliveryError(e instanceof Error?e.message:"Delivery submission failed.");}
+    finally{setDeliveryBusy(false);}
+  };
   const [invoiceNotes, setInvoiceNotes] = useState(job.invoiceNotes || "");
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [cancelReason, setCancelReason] = useState("Customer requested cancellation");
@@ -269,6 +293,26 @@ export function JobDetailModal({
             </div>
           </div>
 
+          <JobMaterialsPanel jobId={job.id}/>
+          {["in-progress","review","completed","invoiced","paid"].includes(job.status) && (
+            <section className="rounded-xl border border-slate-200 p-4 space-y-3">
+              <h3 className="text-sm font-semibold">Delivery and customer acceptance</h3>
+              {deliveryError && <p role="alert" className="text-sm text-red-700">{deliveryError}</p>}
+              {delivery ? <div className="text-sm text-slate-600">
+                <p>{delivery.evidenceReference}</p>
+                <p>{delivery.acceptedAt?"Accepted: "+new Date(delivery.acceptedAt).toLocaleString():"Awaiting customer acceptance in the portal"}</p>
+              </div> : deliveryLoaded && ["in-progress","review","completed"].includes(job.status) && <>
+                <label className="block text-xs font-semibold">Delivery evidence reference
+                  <input maxLength={500} value={deliveryEvidence} onChange={e=>setDeliveryEvidence(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm" placeholder="Approved deliverable or handover reference"/>
+                </label>
+                <button type="button" disabled={deliveryBusy||!deliveryEvidence.trim()} onClick={submitDeliveryEvidence}
+                  className="rounded-lg bg-indigo-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                  Submit for customer acceptance
+                </button>
+              </>}
+            </section>
+          )}
           {ticketActionError && (
             <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{ticketActionError}</p>
           )}

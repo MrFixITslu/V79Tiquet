@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Search, Shield, Zap, ChevronDown, UserPlus, Clock, X, Loader2, Menu, Moon, Sun } from "lucide-react";
 import { JobBoard } from "./components/JobBoard";
+import { SupportMailReviewPanel } from "./components/SupportMailReviewPanel";
 import { Sidebar } from "./components/Sidebar";
 import { JobRequestForm } from "./components/JobRequestForm";
 import { Dashboard } from "./components/Dashboard";
@@ -109,7 +110,7 @@ export default function App() {
   useEffect(() => {
     const restore = async () => {
       try {
-        const me = await api.get<{ id: string; name: string; email: string; role: string; account_id: string; permissions?: PagePermission[]; oauth_provider?: string }>("/auth/me");
+        const me = await api.get<{ id: string; name: string; email: string; role: string; account_id: string; permissions?: PagePermission[]; oauth_provider?: string; workspaceName?: string; hubManagedWorkspace?: boolean }>("/auth/me");
         const settings = await api.get<any>("/settings");
         setCurrentUser({
           id: me.id,
@@ -121,7 +122,8 @@ export default function App() {
         });
         setActiveBusiness({
           id: me.account_id,
-          name: settings?.name || "My Business",
+          name: me.hubManagedWorkspace ? (me.workspaceName || "Workspace") : (settings?.name || "My Business"),
+          hubManaged: me.hubManagedWorkspace === true,
           ownerEmail: me.email,
           settings: {
             name: settings?.name || "",
@@ -211,7 +213,7 @@ export default function App() {
     const updated = await api.put<BusinessSettings>("/settings", newSettings);
     setSettingsState(updated);
     if (activeBusiness) {
-      setActiveBusiness({ ...activeBusiness, name: updated.name, settings: updated });
+      setActiveBusiness({ ...activeBusiness, name: activeBusiness.hubManaged ? activeBusiness.name : updated.name, settings: updated });
     }
   };
 
@@ -283,7 +285,7 @@ export default function App() {
       <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
-        businessName={settings.name || activeBusiness!.name}
+        businessName={activeBusiness!.hubManaged ? activeBusiness!.name : (settings.name || activeBusiness!.name)}
         onSwitchBusiness={handleLogout}
         onLogout={handleLogout}
         jobCount={jobs.filter((j) => !["completed", "paid", "cancelled"].includes(j.status)).length}
@@ -417,7 +419,10 @@ export default function App() {
         <div className="flex-1 overflow-auto p-4 sm:p-5 xl:p-6 bg-[#07111f]">
           {activeTab === "dashboard" && <Dashboard jobs={jobs} currency={settings.currency} />}
           {activeTab === "jobs" && (
-            <JobBoard jobs={jobs} setJobs={setJobs} reloadJobs={reloadJobs} employees={employees} clients={clients} settings={settings} canConfirmCustomer={currentUser?.role === "Admin"} />
+            <>
+              {currentUser?.role === "Admin" && <SupportMailReviewPanel key={activeBusiness!.id} workspaceId={activeBusiness!.id} />}
+              <JobBoard jobs={jobs} setJobs={setJobs} reloadJobs={reloadJobs} employees={employees} clients={clients} settings={settings} canConfirmCustomer={currentUser?.role === "Admin"} />
+            </>
           )}
           {activeTab === "clients" && <Clients clients={clients} setClients={setClients} jobs={jobs} industries={industries} currency={settings.currency} />}
           {activeTab === "payroll" && (

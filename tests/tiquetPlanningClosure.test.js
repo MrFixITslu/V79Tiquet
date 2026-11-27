@@ -19,7 +19,7 @@ const row={accountId:'acct-1',jobId:'job-123',
   eventId:'tiquet-close-1234',projectId:'123e4567-e89b-42d3-a456-426614174000'};
 test('Service closure endpoint uses authenticated org/job/project pairing',async()=>{
   const seen=[];
-  const db={query:async()=>({rows:[{organizationId:'org-caribbean-1234',status:'invoiced'}]})};
+  const db={query:async()=>({rows:[{organizationId:'org-caribbean-1234',status:'paid',amount:200,effective_due:180,paid:180,acceptedAt:'2026-11-14T15:00:00.000Z',invoiceSentAt:'2026-11-14T15:00:00.000Z'}]}),prepare:sql=>({get:async()=>({lines:[],reviewed_at:'2026-11-14T15:00:00.000Z'}),all:async()=>[]})};
   const r=await sendTiquetPlanningClosure({db,row,baseUrl:'https://ffpro.example.test',
     secret:'x'.repeat(40),fetchImpl:async(url,opts)=>{
       seen.push({url,opts});return {ok:true,status:200}
@@ -37,7 +37,7 @@ test('Never closes FFPRO project from ticket in the wrong stage',async()=>{
   assert.equal(r.kind,'retry');assert.equal(calls,0);
 });
 test('Credential failures are terminal; review-not-ready retries',async()=>{
-  const db={query:async()=>({rows:[{organizationId:'org-caribbean-1234',status:'invoiced'}]})};
+  const db={query:async()=>({rows:[{organizationId:'org-caribbean-1234',status:'paid',amount:200,effective_due:180,paid:180,acceptedAt:'2026-11-14T15:00:00.000Z',invoiceSentAt:'2026-11-14T15:00:00.000Z'}]}),prepare:sql=>({get:async()=>({lines:[],reviewed_at:'2026-11-14T15:00:00.000Z'}),all:async()=>[]})};
   for(const [status,kind] of [[401,'permanent'],[403,'permanent'],
     [409,'retry'],[404,'retry'],[503,'retry']]){
     const r=await sendTiquetPlanningClosure({db,row,baseUrl:'https://ffpro.example.test',

@@ -92,3 +92,24 @@ test("valid linked socket still requires active local account, JWT time and live
 test("client secure-link sockets use their separate policy (not staff Hub subscription auth)", async () => {
   assert.equal(await revalidateTiquetStaffSocket({role:"client"},enforce,NOW,fakeDb()),true);
 });
+
+test("session-bound staff sockets require current exact Hub lineage at handshake and heartbeat",async()=>{
+ const lineage='b'.repeat(64);
+ const claims={...currentJwt,hub_session_id:lineage};
+ let active=true;
+ const check=async x=>active&&x.hubSessionId===lineage&&x.organizationId==='org-a'&&x.scopedUserId==='scoped-a';
+ const options={db:fakeDb(),checkHubSubscription:enforce,checkHubSession:check};
+ assert.equal((await authorizeTiquetStaffSocket({...options,decoded:currentJwt})).allowed,false);
+ assert.equal((await authorizeTiquetStaffSocket({...options,decoded:{...claims,hub_session_id:'wrong'}})).allowed,false);
+ assert.equal((await authorizeTiquetStaffSocket({...options,decoded:claims,checkHubSubscription:null})).allowed,false);
+ const result=await authorizeTiquetStaffSocket({...options,decoded:claims});
+ assert.equal(result.allowed,true);assert.equal(result.hubSessionId,lineage);
+ const ws={...socket(result.hubIdentity),hubSessionId:result.hubSessionId};
+ assert.equal(await revalidateTiquetStaffSocket(ws,enforce,NOW,fakeDb(),check),true);
+ assert.equal(await revalidateTiquetStaffSocket(socket(result.hubIdentity),enforce,NOW,fakeDb(),check),false);
+ active=false;
+ assert.equal(await revalidateTiquetStaffSocket(ws,enforce,NOW,fakeDb(),check),false);
+ assert.equal((await authorizeTiquetStaffSocket({...options,decoded:claims})).allowed,false);
+ assert.equal(await revalidateTiquetStaffSocket(ws,enforce,NOW,fakeDb(),async()=>{throw Error('offline')}),false);
+ assert.equal(await revalidateTiquetStaffSocket({role:'client'},enforce,NOW,fakeDb(),check),true);
+});

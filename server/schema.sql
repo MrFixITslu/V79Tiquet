@@ -406,6 +406,20 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS hub_organization_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_hub_organization
   ON accounts(hub_organization_id) WHERE hub_organization_id IS NOT NULL;
 
+-- Durable Hub workspace-name delivery state. Never rewrites invoice settings.
+CREATE TABLE IF NOT EXISTS hub_org_name_state (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    name_revision BIGINT NOT NULL CHECK (name_revision BETWEEN 1 AND 9007199254740991),
+    name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hub_org_name_receipts (
+    event_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name_revision BIGINT NOT NULL CHECK (name_revision BETWEEN 1 AND 9007199254740991),
+    payload_hash TEXT NOT NULL CHECK (length(payload_hash)=64)
+);
+
+
 ALTER TABLE users ADD COLUMN IF NOT EXISTS hub_user_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_hub_user
   ON users(hub_user_id) WHERE hub_user_id IS NOT NULL;
@@ -472,3 +486,144 @@ CREATE TABLE IF NOT EXISTS sentinel_ticket_approvals (
   recorded_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sentinel_approvals_incident ON sentinel_ticket_approvals(source_incident_id);
+
+
+-- Stable conversion identities survive deletion of a client or job. Never
+-- recreate a deleted business record from an uncertain delivery retry.
+CREATE TABLE IF NOT EXISTS website_conversion_receipts (
+    event_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+
+-- New planning approvals carry immutable commercial terms. Historical
+-- events keep NULL, which requires reconciliation, not guessed values.
+ALTER TABLE tiquet_planning_outbox ADD COLUMN IF NOT EXISTS commercial_snapshot JSONB;
+
+-- Delivery acceptance and invoice review are separate from quote approval.
+-- Receipts preserve historical evidence without inventing acceptance for old jobs.
+CREATE TABLE IF NOT EXISTS job_delivery_acceptance (
+ account_id TEXT NOT NULL, job_id TEXT NOT NULL,
+ submission_id TEXT NOT NULL, evidence_reference TEXT NOT NULL,
+ submitted_by TEXT NOT NULL, submitted_at TEXT NOT NULL,
+ accepted_at TEXT, accepted_by TEXT,
+ PRIMARY KEY(account_id,job_id)
+);
+CREATE TABLE IF NOT EXISTS job_invoice_drafts (
+ account_id TEXT NOT NULL, job_id TEXT NOT NULL,
+ fingerprint TEXT NOT NULL, created_at TEXT NOT NULL,
+ approved_at TEXT, approved_by TEXT,
+ PRIMARY KEY(account_id,job_id)
+);
+
+ALTER TABLE website_conversion_receipts ADD COLUMN IF NOT EXISTS payload_fingerprint TEXT;
+
+-- Actual outbound provider references, not customer supplied subject tokens.
+CREATE TABLE IF NOT EXISTS ticket_mail_outbound_refs (
+ message_id TEXT PRIMARY KEY,account_id TEXT NOT NULL,job_id TEXT NOT NULL,
+ recipient TEXT NOT NULL,provider_receipt TEXT NOT NULL,recorded_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ticket_mail_reply_receipts (
+ provider_id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,job_id TEXT NOT NULL,
+ account_id TEXT NOT NULL,message_id TEXT NOT NULL,received_at TEXT NOT NULL
+);
+
+-- A dispatch claim is durable. Uncertain outcomes require reconciliation,
+-- not automatic resend after an arbitrary lease expires.
+CREATE TABLE IF NOT EXISTS job_invoice_dispatches (
+ account_id TEXT NOT NULL,job_id TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,recipient TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('sending','sent','uncertain','not_sent')),
+ started_at TEXT NOT NULL,finished_at TEXT,provider_message_id TEXT,
+ PRIMARY KEY(account_id,job_id)
+);
+
+CREATE TABLE IF NOT EXISTS job_material_plans (
+ account_id TEXT NOT NULL,job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
+ lines JSONB NOT NULL,reviewed_by TEXT NOT NULL,reviewed_at TEXT NOT NULL,
+ PRIMARY KEY(account_id,job_id)
+);
+CREATE TABLE IF NOT EXISTS job_stock_operations (
+ operation_id TEXT PRIMARY KEY,account_id TEXT NOT NULL,job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
+ approval_id TEXT NOT NULL,command JSONB NOT NULL,actor TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sending','retry','sent','blocked')),
+ receipt JSONB,attempts INTEGER NOT NULL DEFAULT 0,next_attempt_at TIMESTAMPTZ,lease_until TIMESTAMPTZ,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ finance_status TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE INDEX IF NOT EXISTS idx_job_stock_operations_due ON job_stock_operations(status,next_attempt_at);
+
+CREATE TABLE IF NOT EXISTS job_commercial_snapshots(
+ account_id TEXT NOT NULL,job_id TEXT NOT NULL,project_id TEXT NOT NULL,
+ revision BIGINT NOT NULL DEFAULT 1,payload JSONB NOT NULL,fingerprint TEXT NOT NULL,
+ delivered_revision BIGINT NOT NULL DEFAULT 0,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ PRIMARY KEY(account_id,job_id)
+);
+
+-- Immutable provider receipts and reviewed accounting adjustments. These
+-- record externally verified payments/refunds, never initiate money movement.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_currency TEXT CHECK(payment_currency IN ('XCD','USD'));
+CREATE TABLE IF NOT EXISTS verified_provider_payment_receipts(
+ provider TEXT NOT NULL CHECK(provider='wipay'),
+ provider_order_id TEXT NOT NULL,provider_transaction_id TEXT NOT NULL,
+ account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+ job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
+ payment_id TEXT NOT NULL UNIQUE REFERENCES payments(id) ON DELETE RESTRICT,
+ currency TEXT NOT NULL CHECK(currency IN ('XCD','USD')),
+ amount_minor BIGINT NOT NULL CHECK(amount_minor>0),
+ fingerprint TEXT NOT NULL,initial_overpaid_minor BIGINT NOT NULL CHECK(initial_overpaid_minor>=0),
+ paid_at TEXT NOT NULL,recorded_at TEXT NOT NULL,
+ PRIMARY KEY(provider,provider_transaction_id),UNIQUE(provider,provider_order_id)
+);
+CREATE TABLE IF NOT EXISTS payment_adjustments(
+ id TEXT PRIMARY KEY,account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+ job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
+ request_id TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('refund','credit_note')),
+ payment_id TEXT REFERENCES payments(id) ON DELETE RESTRICT,
+ amount_minor BIGINT NOT NULL CHECK(amount_minor>0),
+ currency TEXT NOT NULL CHECK(currency IN ('XCD','USD')),
+ evidence_reference TEXT NOT NULL,reason TEXT NOT NULL,fingerprint TEXT NOT NULL,
+ proposed_by TEXT NOT NULL,proposed_at TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','approved')),
+ approved_by TEXT,approved_at TEXT,
+ UNIQUE(account_id,request_id),UNIQUE(account_id,kind,evidence_reference),
+ CHECK((kind='refund' AND payment_id IS NOT NULL) OR (kind='credit_note' AND payment_id IS NULL)),
+ CHECK((state='pending' AND approved_by IS NULL AND approved_at IS NULL) OR (state='approved' AND approved_by IS NOT NULL AND approved_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS payment_adjustments_job_idx ON payment_adjustments(account_id,job_id,state);
+CREATE INDEX IF NOT EXISTS payment_adjustments_payment_idx ON payment_adjustments(payment_id) WHERE payment_id IS NOT NULL;
+CREATE OR REPLACE VIEW job_payment_positions AS
+ SELECT j.account_id,j.id AS job_id,ROUND(COALESCE(j.amount,0)::numeric*100)::bigint AS agreed_minor,
+ COALESCE(p.gross_minor,0)::bigint AS gross_minor,
+ COALESCE(a.refund_minor,0)::bigint AS refund_minor,
+ COALESCE(a.credit_minor,0)::bigint AS credit_minor,
+ COALESCE(a.adjustment_revision,0)::bigint AS adjustment_revision
+ FROM jobs j
+ LEFT JOIN LATERAL (SELECT SUM(ROUND(amount::numeric*100)) AS gross_minor FROM payments WHERE account_id=j.account_id AND jobId=j.id AND status='recorded') p ON TRUE
+ LEFT JOIN LATERAL (SELECT SUM(amount_minor) FILTER(WHERE kind='refund') AS refund_minor,SUM(amount_minor) FILTER(WHERE kind='credit_note') AS credit_minor,COUNT(*) AS adjustment_revision FROM payment_adjustments WHERE account_id=j.account_id AND job_id=j.id AND state='approved') a ON TRUE;
+
+
+-- Invoice dispatch receipts preserve the pre-send message identity and PDF digest.
+ALTER TABLE job_invoice_dispatches ADD COLUMN IF NOT EXISTS dispatch_message_id TEXT;
+ALTER TABLE job_invoice_dispatches ADD COLUMN IF NOT EXISTS invoice_issued_at TEXT;
+ALTER TABLE job_invoice_dispatches ADD COLUMN IF NOT EXISTS pdf_sha256 TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invoice_dispatch_message_id ON job_invoice_dispatches(dispatch_message_id) WHERE dispatch_message_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS job_invoice_dispatch_reconciliations(
+ id TEXT PRIMARY KEY,account_id TEXT NOT NULL,job_id TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,message_id TEXT NOT NULL,
+ action TEXT NOT NULL CHECK(action IN ('confirm_accepted','release_not_sent')),
+ evidence_reference TEXT NOT NULL,actor TEXT NOT NULL,recorded_at TEXT NOT NULL
+);
+
+-- Signed provider notices are review references only, never trusted sender evidence.
+CREATE TABLE IF NOT EXISTS support_mail_notices (
+ inbox_id TEXT NOT NULL,email_id TEXT NOT NULL,thread_id TEXT NOT NULL,
+ account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+ fingerprint TEXT NOT NULL,received_at TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'manual_review' CHECK(state='manual_review'),
+ PRIMARY KEY(inbox_id,email_id)
+);
+CREATE INDEX IF NOT EXISTS support_mail_notices_account_idx
+ ON support_mail_notices(account_id,inbox_id,received_at DESC,email_id DESC);

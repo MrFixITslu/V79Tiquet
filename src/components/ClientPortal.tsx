@@ -54,6 +54,7 @@ interface PortalData {
     outstandingAmount: number;
     fullyPaid: boolean;
   };
+  delivery?: {submissionId:string;submittedAt:string;acceptedAt:string|null}|null;
   billing?: {
     available: boolean;
     provider: string;
@@ -238,8 +239,9 @@ export function ClientPortal({ token }: { token: string }) {
     setActionLoading("approve");
     try {
       const res = await fetch(`/api/portal/${token}/approve-quote`, { method: "POST" });
-      if (!res.ok) throw new Error("Failed to approve quote.");
-      setSuccessToast("Quote approved! Project has been moved to In Progress.");
+      const result=await res.json().catch(()=>({}));
+      if(!res.ok)throw new Error(result.error||"Failed to approve quote.");
+      setSuccessToast(result.stagePending?"Quote accepted. Project stage requires reconciliation.":"Quote approved. Project handoff queued.");
       await loadData();
     } catch (err: any) {
       alert(err.message);
@@ -248,6 +250,21 @@ export function ClientPortal({ token }: { token: string }) {
     }
   };
 
+  const acceptDelivery = async () => {
+    if(!data?.delivery || data.delivery.acceptedAt || actionLoading)return;
+    if(!window.confirm("Confirm that you have reviewed and accepted the delivered work?"))return;
+    setActionLoading("accept-delivery");
+    try{
+      const r=await fetch("/api/portal/"+encodeURIComponent(token)+"/accept-delivery",{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({submissionId:data.delivery.submissionId,accepted:true})});
+      const result=await r.json();
+      if(!r.ok)throw Error(result.error||"Delivery acceptance failed.");
+      setSuccessToast("Delivery acceptance recorded.");
+      await loadData();
+    }catch(e){alert(e instanceof Error?e.message:"Delivery acceptance failed.");}
+    finally{setActionLoading(null);}
+  };
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!messageText.trim() || sendingMessage) return;
@@ -587,6 +604,20 @@ export function ClientPortal({ token }: { token: string }) {
 
             {/* Server-approved documents only. Portal token never exposes FFPRO credentials. */}
             <ClientReviewDocuments token={token} jobStatus={job.status}/>
+            {data.delivery && (
+              <section className="rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-3">
+                <h3 className="font-semibold text-white">Delivery acceptance</h3>
+                {data.delivery.acceptedAt ?
+                  <p className="text-sm text-emerald-300">Accepted on {new Date(data.delivery.acceptedAt).toLocaleString()}</p> :
+                  <>
+                    <p className="text-sm text-slate-300">Review the completed work and approved documents before accepting delivery.</p>
+                    <button type="button" disabled={Boolean(actionLoading)} onClick={acceptDelivery}
+                      className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                      {actionLoading==="accept-delivery"?"Recording...":"Accept delivered work"}
+                    </button>
+                  </>}
+              </section>
+            )}
 
             {/* Deliverables & Assets */}
             {job.deliverables && job.deliverables.length > 0 && (

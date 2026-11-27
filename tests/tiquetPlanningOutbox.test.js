@@ -14,12 +14,18 @@ test('Tiquet event ID is deterministic, unique per account and ticket',()=>{
 });
 
 test('Approval outbox queues using transaction handle, never live CRM lead',async()=>{
-  let q=[];
-  const tx={query:async(sql,params)=>{q.push({sql,params});return {rows:[]}}};
-  await queueTiquetPlanningApproval(tx,{jobId:'j1',accountId:'a1',approvedAt:'2026-11-14T10:00:00.000Z'});
-  assert.equal(q.length,1);
-  assert.match(q[0].sql,/ON CONFLICT\(account_id,job_id\) DO NOTHING/);
-  assert.equal(q[0].params[0],'a1');
+  const q=[];
+  const tx={query:async(sql,params)=>{
+    q.push({sql,params});
+    return {rows:sql.startsWith('SELECT')?[{amount:1000,depositPolicy:'twenty_percent',currency:'XCD'}]:[]};
+  }};
+  const id=await queueTiquetPlanningApproval(tx,{jobId:'j1',accountId:'a1',approvedAt:'2026-11-14T10:00:00.000Z'});
+  assert.equal(q.length,2);
+  assert.match(q[0].sql,/WHERE j.id=\$1 AND j.account_id=\$2 FOR UPDATE OF j/);
+  assert.deepEqual(q[0].params,['j1','a1']);
+  assert.match(q[1].sql,/ON CONFLICT\(account_id,job_id\) DO NOTHING/);
+  assert.deepEqual(q[1].params.slice(0,4),['a1','j1',id,'2026-11-14T10:00:00.000Z']);
+  assert.deepEqual(JSON.parse(q[1].params[4]),{currency:'XCD',agreedValueMinor:100000,budgetMinor:null,depositPolicy:'twenty_percent',depositMinor:20000});
 });
 
 test('Planning payload always requires a Hub organisation and client-approved quote',()=>{
@@ -68,4 +74,14 @@ test('Worker refuses to issue SQL when integration credentials are unset',async(
   let calls=0;
   const result=await sweepTiquetPlanning({db:{query:()=>{calls++}},baseUrl:'',secret:''});
   assert.deepEqual(result,{disabled:true,processed:0});assert.equal(calls,0);
+});
+
+
+test('Approval without a scoped job or verified quote never inserts the outbox event',async()=>{
+  for(const rows of [[],[{amount:null,currency:'XCD'}],[{amount:100,currency:null}]]){
+    const calls=[];
+    const tx={query:async(sql,params)=>{calls.push(sql);return {rows};}};
+    await assert.rejects(queueTiquetPlanningApproval(tx,{jobId:'j1',accountId:'a1',approvedAt:'fixture'}));
+    assert.equal(calls.length,1);assert.match(calls[0],/^SELECT/);
+  }
 });
