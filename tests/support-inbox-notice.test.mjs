@@ -69,3 +69,30 @@ test('read route has existing authentication and admin middleware, no mutating s
  assert.equal(routes.length,2);assert.equal(routes[0][1],SUPPORT_NOTICE_PATH);
  assert.deepEqual(routes[1].slice(0,4),['GET',SUPPORT_REVIEW_PATH,auth,admin]);
 });
+
+test('actual Express HTTP boundary accepts signed notices and denies unauthorised review',async()=>{
+ const express=(await import('express')).default,app=express(),f=fixture();
+ app.use(express.json({verify:(req,res,buf)=>{req.rawBody=Buffer.from(buf)}}));
+ // Synthetic HTTP identity middleware; production uses existing live Hub auth.
+ const auth=(req,res,next)=>{
+  if(req.get('x-fixture-role')!=='admin')return res.sendStatus(401);
+  req.accountId=req.get('x-fixture-account');next();
+ };
+ const admin=(req,res,next)=>next();
+ mountSupportInbox(app,{db:f.db,config,authenticateToken:auth,requireAdmin:admin});
+ const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s))});
+ try{
+  const base='http://127.0.0.1:'+server.address().port;
+  const [raw,headers]=signed({},undefined,Math.floor(Date.now()/1000)*1000);
+  let r=await fetch(base+SUPPORT_NOTICE_PATH,{method:'POST',headers:{'content-type':'application/json'},body:raw});
+  assert.equal(r.status,401);
+  r=await fetch(base+SUPPORT_NOTICE_PATH,{method:'POST',headers:{...headers,'content-type':'application/json'},body:raw});
+  assert.equal(r.status,200);assert.equal((await r.json()).state,'manual_review');
+  r=await fetch(base+SUPPORT_NOTICE_PATH,{method:'POST',headers:{...headers,'content-type':'application/json'},body:raw});
+  assert.equal((await r.json()).state,'already_received');
+  r=await fetch(base+SUPPORT_REVIEW_PATH);assert.equal(r.status,401);
+  r=await fetch(base+SUPPORT_REVIEW_PATH,{headers:{'x-fixture-role':'admin','x-fixture-account':'tenant-b'}});assert.equal(r.status,404);
+  r=await fetch(base+SUPPORT_REVIEW_PATH,{headers:{'x-fixture-role':'admin','x-fixture-account':'tenant-a'}});assert.equal(r.status,200);
+  const body=await r.json();assert.equal(body.notices.length,1);assert.equal(body.automaticLinking,false);
+ }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
