@@ -1,3 +1,4 @@
+import { dashboardPaymentSummary } from './dashboardPaymentSummary.js';
 import {dispatchApprovedInvoice,invoiceDispatchStatus,reconcileInvoiceDispatch} from "./invoiceDispatch.js";
 import {mountSupportInbox,supportInboxConfig} from "./supportInboxNotice.mjs";
 import {settlementPosition,paymentPosition,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
@@ -2450,21 +2451,8 @@ app.get("/api/payments", authenticateToken, requireAnyPagePermission("invoices")
 
 app.get("/api/payments/summary", authenticateToken, requireAnyPagePermission("dashboard", "invoices"), async (req, res) => {
   try {
-    const totals = await db.prepare(`
-      SELECT
-        COALESCE(SUM(CASE WHEN status = 'recorded' THEN amount ELSE 0 END), 0) AS received,
-        COUNT(*) FILTER (WHERE status = 'recorded') AS count
-      FROM payments
-      WHERE account_id = ?
-    `).get(req.accountId);
-
-    const outstanding=await db.prepare("SELECT COALESCE(SUM(GREATEST(p.agreed_minor-p.credit_minor-p.gross_minor+p.refund_minor,0)),0)/100.0 AS total FROM job_payment_positions p JOIN jobs j ON j.id=p.job_id AND j.account_id=p.account_id WHERE p.account_id=? AND j.status IN ('invoiced','completed','paid')").get(req.accountId);
-
-    res.json({
-      received: Number((await db.prepare("SELECT COALESCE(SUM(gross_minor-refund_minor),0) AS net FROM job_payment_positions WHERE account_id=?").get(req.accountId)).net)/100,
-      count: Number(totals?.count || 0),
-      outstandingInvoices: Number(outstanding?.total || 0)
-    });
+    res.setHeader("Cache-Control", "no-store");
+    res.json(await dashboardPaymentSummary(db,req.accountId));
   } catch (error) {
     res.status(500).json({ error: isProduction ? "Internal Server Error" : error.message });
   }

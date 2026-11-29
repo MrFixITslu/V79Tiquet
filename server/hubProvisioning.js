@@ -59,7 +59,7 @@ export async function provisionHubIdentity(hubSession) {
         INSERT INTO accounts (id, name, createdAt, status, plan, hub_organization_id)
         VALUES (?, ?, ?, 'active', ?, ?)
       `).run(accountId, organizationName, now, hubSession.plan || "hub", hubOrgId);
-      await txDb.prepare("INSERT INTO settings (id, name, email, account_id) VALUES (?, ?, ?, ?)")
+      await txDb.prepare("INSERT INTO settings (id, name, email, account_id, currency) VALUES (?, ?, ?, ?, 'XCD')")
         .run(uuidv4(), organizationName, email, accountId);
     } else {
       accountId = account.id;
@@ -67,7 +67,7 @@ export async function provisionHubIdentity(hubSession) {
         .run(organizationName, hubSession.plan || "hub", hubOrgId, accountId);
       const settings = await txDb.prepare("SELECT id FROM settings WHERE account_id = ? LIMIT 1").get(accountId);
       if (!settings) {
-        await txDb.prepare("INSERT INTO settings (id, name, email, account_id) VALUES (?, ?, ?, ?)")
+        await txDb.prepare("INSERT INTO settings (id, name, email, account_id, currency) VALUES (?, ?, ?, ?, 'XCD')")
           .run(uuidv4(), organizationName, email, accountId);
       }
     }

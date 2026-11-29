@@ -276,11 +276,14 @@ CREATE TABLE IF NOT EXISTS settings (
     phone TEXT,
     logoUrl TEXT,
     paymentTerms TEXT,
-    currency TEXT,
+    currency TEXT DEFAULT 'XCD',
     taxRate DOUBLE PRECISION,
     website TEXT,
     account_id TEXT DEFAULT 'default_account'
 );
+
+-- Default for future settings rows only; never reinterpret existing balances.
+ALTER TABLE settings ALTER COLUMN currency SET DEFAULT 'XCD';
 
 -- Invoice copies are workspace-specific; no global operator copy.
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS invoiceCopyEmail TEXT;

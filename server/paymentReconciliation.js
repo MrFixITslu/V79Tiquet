@@ -69,7 +69,7 @@ export async function persistVerifiedProviderPayment(db,{accountId,jobId,order,n
 export async function proposePaymentAdjustment(db,{accountId,jobId,actor,requestId,kind,paymentId=null,amountMinor,currency,evidenceReference,reason,now=new Date().toISOString()}){
  if(!text(requestId)||!['refund','credit_note'].includes(kind)||!amount(amountMinor)||!['XCD','USD'].includes(currency)||!text(evidenceReference,180)||!text(reason,500)||(kind==='refund'?!text(paymentId):paymentId!==null))bad('Complete adjustment evidence is required','INVALID_ADJUSTMENT',422);
  const fp=fingerprint([accountId,jobId,kind,paymentId,amountMinor,currency,evidenceReference,reason]);
- return db.transaction(async tx=>{
+ try {return await db.transaction(async tx=>{
   const job=await lockJob(tx,accountId,jobId);await assertLinkedFinanceOwner(tx,accountId,actor);
   const scope=await currencyFor(tx,accountId,jobId);
   if(scope.currency!==currency)bad('Adjustment currency mismatch');
@@ -82,6 +82,13 @@ export async function proposePaymentAdjustment(db,{accountId,jobId,actor,request
   await audit(tx,accountId,jobId,actor,'Adjustment proposed: '+kind+' '+id,now);
   return {adjustmentId:id,fingerprint:fp,state:'pending'};
  })();
+ }catch(error){
+  // Preserve database uniqueness under concurrent proposals. Translate only
+  // this known business conflict; unrelated database failures remain failures.
+  if(error?.code==='23505'&&error?.constraint==='payment_adjustments_account_id_kind_evidence_reference_key')
+   bad('Evidence reference already recorded; review the existing adjustment.','ADJUSTMENT_EVIDENCE_CONFLICT');
+  throw error;
+ }
 }
 export async function approvePaymentAdjustment(db,{accountId,jobId,actor,adjustmentId,expectedFingerprint,now=new Date().toISOString()}){
  return db.transaction(async tx=>{

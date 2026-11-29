@@ -1,0 +1,10 @@
+ARG BASE
+FROM ${BASE}
+USER root
+WORKDIR /app
+COPY --chown=appuser:appgroup server/paymentReconciliation.js server/dashboardPaymentSummary.js server/hubProvisioning.js server/index.js server/schema.sql ./server/
+COPY --chown=appuser:appgroup src/ ./src/
+COPY --chown=appuser:appgroup tests/ ./tests/
+COPY --chown=appuser:appgroup index.html vite.config.ts tsconfig.json ./
+RUN npm run build
+USER appuser
