@@ -1,4 +1,4 @@
-ARG BASE
+ARG BASE=v79qa/tiquet:exact-cb62f26-20261129
 FROM ${BASE}
 USER root
 WORKDIR /app
@@ -6,5 +6,6 @@ COPY --chown=appuser:appgroup server/paymentReconciliation.js server/dashboardPa
 COPY --chown=appuser:appgroup src/ ./src/
 COPY --chown=appuser:appgroup tests/ ./tests/
 COPY --chown=appuser:appgroup index.html vite.config.ts tsconfig.json ./
+COPY --chown=appuser:appgroup public/ ./public/
 RUN npm run build
 USER appuser
