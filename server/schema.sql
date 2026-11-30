@@ -400,6 +400,7 @@ CREATE TABLE IF NOT EXISTS platform_event_outbox (
     sent_at TEXT,
     created_at TEXT NOT NULL
 );
+ALTER TABLE platform_event_outbox ADD COLUMN IF NOT EXISTS hub_organization_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_platform_event_outbox_pending
     ON platform_event_outbox(status, next_attempt_at, created_at);
 
