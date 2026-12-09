@@ -40,10 +40,12 @@ WORKDIR /app
 
 COPY package.json package-lock.json ./
 
-RUN apk add --no-cache python3 make g++ && \
-    npm ci --omit=dev && \
+RUN apk upgrade --no-cache && apk add --no-cache python3 make g++ && \
+    npm ci --omit=dev --no-audit --no-fund && \
     apk del python3 make g++ && \
-    rm -rf /root/.npm /root/.node-gyp
+    rm -rf /root/.npm /root/.node-gyp /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-v1.22.22 && \
+    rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg && \
+    test ! -d node_modules/vite && test ! -d node_modules/esbuild
 
 COPY server/ ./server/
 COPY scripts/ ./scripts/
@@ -53,6 +55,7 @@ COPY --from=builder /app/dist ./dist
 # file, /app/uploads holds uploaded job/client files.
 RUN mkdir -p data uploads logs && chown appuser:appgroup data uploads logs
 
+ENV NODE_ENV=production
 USER appuser
 
 EXPOSE 3050
