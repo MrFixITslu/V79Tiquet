@@ -506,6 +506,8 @@ CREATE TABLE IF NOT EXISTS website_conversion_receipts (
 -- New planning approvals carry immutable commercial terms. Historical
 -- events keep NULL, which requires reconciliation, not guessed values.
 ALTER TABLE tiquet_planning_outbox ADD COLUMN IF NOT EXISTS commercial_snapshot JSONB;
+-- Approval-time organisation identity; historic NULL rows require explicit reconciliation.
+ALTER TABLE tiquet_planning_outbox ADD COLUMN IF NOT EXISTS hub_organization_id TEXT;
 
 -- Delivery acceptance and invoice review are separate from quote approval.
 -- Receipts preserve historical evidence without inventing acceptance for old jobs.
@@ -524,6 +526,8 @@ CREATE TABLE IF NOT EXISTS job_invoice_drafts (
 );
 
 ALTER TABLE website_conversion_receipts ADD COLUMN IF NOT EXISTS payload_fingerprint TEXT;
+-- Historical receipts remain NULL; never infer an acceptance reference.
+ALTER TABLE website_conversion_receipts ADD COLUMN IF NOT EXISTS acceptance_reference_digest TEXT;
 
 -- Actual outbound provider references, not customer supplied subject tokens.
 CREATE TABLE IF NOT EXISTS ticket_mail_outbound_refs (

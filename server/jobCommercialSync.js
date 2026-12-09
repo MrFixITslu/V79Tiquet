@@ -51,7 +51,7 @@ export async function sweepCommercialStages({db,baseUrl,secret,fetchImpl=fetch})
   const locked=(await tx.query("SELECT pg_try_advisory_xact_lock(hashtext('v79-commercial-snapshot-sweep')) AS locked")).rows[0]?.locked;
   if(locked!==true)return {busy:true,held:0};
   let held=0;
- const rows=(await tx.query("SELECT p.account_id,p.job_id,p.project_id,p.event_id,p.commercial_snapshot,a.hub_organization_id,j.status,j.quoteApproved,j.amount,j.depositPolicy,j.invoiceSentAt,d.accepted_at,m.gross_minor,m.refund_minor,m.credit_minor,m.adjustment_revision FROM tiquet_planning_outbox p JOIN jobs j ON j.id=p.job_id AND j.account_id=p.account_id JOIN accounts a ON a.id=p.account_id JOIN job_payment_positions m ON m.account_id=j.account_id AND m.job_id=j.id LEFT JOIN job_delivery_acceptance d ON d.job_id=j.id AND d.account_id=j.account_id WHERE p.status='sent' AND p.project_id IS NOT NULL AND a.hub_organization_id IS NOT NULL")).rows;
+ const rows=(await tx.query("SELECT p.account_id,p.job_id,p.project_id,p.event_id,p.commercial_snapshot,a.hub_organization_id,j.status,j.quoteApproved,j.amount,j.depositPolicy,j.invoiceSentAt,d.accepted_at,m.gross_minor,m.refund_minor,m.credit_minor,m.adjustment_revision FROM tiquet_planning_outbox p JOIN jobs j ON j.id=p.job_id AND j.account_id=p.account_id JOIN accounts a ON a.id=p.account_id JOIN job_payment_positions m ON m.account_id=j.account_id AND m.job_id=j.id LEFT JOIN job_delivery_acceptance d ON d.job_id=j.id AND d.account_id=j.account_id WHERE p.status='sent' AND p.project_id IS NOT NULL AND p.hub_organization_id=a.hub_organization_id")).rows;
  for(const row of rows){
   const payload=commercialSnapshot(row);if(!payload){held++;continue;}
   const prior=(await tx.query("SELECT payload FROM job_commercial_snapshots WHERE account_id=$1 AND job_id=$2 FOR UPDATE",[row.account_id,row.job_id])).rows[0]?.payload;
@@ -62,7 +62,7 @@ export async function sweepCommercialStages({db,baseUrl,secret,fetchImpl=fetch})
   return {busy:false,held};
  })();
  if(generated.busy)return {busy:true,delivered:0};
- const pending=(await db.query("SELECT account_id,job_id,project_id,revision,payload FROM job_commercial_snapshots WHERE revision>delivered_revision ORDER BY updated_at LIMIT 12")).rows;
+ const pending=(await db.query("SELECT s.account_id,s.job_id,s.project_id,s.revision,s.payload FROM job_commercial_snapshots s JOIN tiquet_planning_outbox p ON p.account_id=s.account_id AND p.job_id=s.job_id AND p.project_id=s.project_id JOIN accounts a ON a.id=s.account_id WHERE s.revision>s.delivered_revision AND p.hub_organization_id=a.hub_organization_id AND s.payload->>'organizationId'=p.hub_organization_id ORDER BY s.updated_at LIMIT 12")).rows;
  let delivered=0;
  for(const row of pending){
   const revision=Number(row.revision);if(!Number.isSafeInteger(revision))continue;

@@ -14,6 +14,7 @@ import {
 import { JobDetailModal } from "./JobDetailModal";
 import { api, getToken } from "../api";
 import { formatMoney } from "../currency";
+import { paymentReceiptReference } from "../paymentReceiptReference.js";
 
 type PlanningDepositReview={
   id:string;title:string;client:string;amount:number;
@@ -179,6 +180,14 @@ export function Invoices({
     loadReviewDeposits();
   }, []);
 
+  const receiptsByJob=useMemo(()=>{
+    const index=new Map<string,PaymentRecord[]>();
+    for(const payment of payments){
+      const list=index.get(payment.jobId)||[];
+      list.push(payment);index.set(payment.jobId,list);
+    }
+    return index;
+  },[payments]);
   const positionByJob=useMemo(()=>new Map((positions||[]).map(p=>[p.jobId,p])),[positions]);
   const paidByJob=useMemo(()=>new Map((positions||[]).map(p=>[p.jobId,p.paidMinor/100])),[positions]);
 
@@ -197,6 +206,7 @@ export function Invoices({
   const applyPaymentResult = async (result: PaymentResponse) => {
     setJobs((current) => current.map((job) => (job.id === result.job.id ? { ...job, ...result.job } : job)));
     setPaymentJob(null);
+    setInvoiceNotice({error:false,text:"Payment recorded. Receipt reference: "+paymentReceiptReference(result.payment.id)});
     await loadPayments();
   };
 
@@ -317,7 +327,15 @@ export function Invoices({
                         </p>}
                     </td>
                     <td className="px-5 py-4 font-semibold text-slate-900">{position?formatMoney(position.invoiceMinor/100,currency):"Unavailable"}</td>
-                    <td className="px-5 py-4 font-semibold text-emerald-600">{received===null?"Unavailable":formatMoney(received,currency)}</td>
+                    <td className="px-5 py-4 font-semibold text-emerald-600">
+                      {received===null?"Unavailable":formatMoney(received,currency)}
+                      {(receiptsByJob.get(job.id)||[]).map(payment=><div key={payment.id} className="mt-2 text-xs font-normal text-slate-600">
+                        <span className="font-semibold">Receipt reference</span>
+                        <span className="block break-all select-all" title={paymentReceiptReference(payment.id)}>{paymentReceiptReference(payment.id)}</span>
+                        {payment.reference&&<span className="block break-all">External reference: {payment.reference}</span>}
+                        {payment.status==="voided"&&<span className="block text-amber-800 font-semibold">Voided</span>}
+                      </div>)}
+                    </td>
                     <td className="px-5 py-4 font-semibold text-slate-900">{outstanding===null?"Unavailable":formatMoney(outstanding,currency)}</td>
                     <td className="px-5 py-4">
                       <span className={`text-[11px] font-bold uppercase tracking-wide px-2.5 py-1 rounded-full ${
@@ -454,7 +472,7 @@ function PaymentAdjustmentModal({job,currency,receipts,onClose,onChanged}:{key?:
    {data&&<div className="rounded-lg bg-slate-50 p-3 text-sm space-y-1"><p>Net invoice: {formatMoney(data.position.invoiceMinor/100,currency)}</p><p>Net receipts: {formatMoney(data.position.paidMinor/100,currency)}</p><p className="font-semibold">Status: {data.position.status}</p></div>}
    <form onSubmit={propose} className="space-y-2">
     <label className="block text-sm">Adjustment type<select className={field} value={kind} onChange={e=>setKind(e.target.value as 'refund'|'credit_note')}><option value="refund">Confirmed refund</option><option value="credit_note">Credit note</option></select></label>
-    {kind==='refund'&&<label className="block text-sm">Original payment<select className={field} value={paymentId} onChange={e=>setPaymentId(e.target.value)} required><option value="">Select payment</option>{receipts.map(p=><option key={p.id} value={p.id}>{formatMoney(p.amount,currency)} · {p.reference||p.id}</option>)}</select></label>}
+    {kind==='refund'&&<label className="block text-sm">Original payment<select className={field} value={paymentId} onChange={e=>setPaymentId(e.target.value)} required><option value="">Select payment</option>{receipts.map(p=><option key={p.id} value={p.id}>{formatMoney(p.amount,currency)} · {paymentReceiptReference(p.id)}{p.reference?" · "+p.reference:""}</option>)}</select></label>}
     <label className="block text-sm">Amount ({currency})<input className={field} value={amount} onChange={e=>setAmount(e.target.value)} inputMode="decimal" required/></label>
     <label className="block text-sm">Bank refund or credit-note reference<input className={field} value={evidence} onChange={e=>setEvidence(e.target.value)} maxLength={180} required/></label>
     <label className="block text-sm">Reason<textarea className={field} value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} required/></label>
@@ -588,10 +606,14 @@ function RecordPaymentModal({
             </select>
           </label>
 
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <p className="text-xs font-bold text-slate-700">Receipt reference</p>
+            <p className="text-sm text-slate-600">Automatically generated when the payment is recorded.</p>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label>
-              <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">Reference</span>
-              <input required={method==="bank_transfer"} value={reference} onChange={(event) => setReference(event.target.value)} maxLength={120} placeholder="Bank ref / receipt" className="mt-1.5 w-full px-3 py-2.5 border border-slate-200 rounded-xl" />
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">{method==="bank_transfer"?"Bank transaction reference (required)":"External payment reference (optional)"}</span>
+              <input required={method==="bank_transfer"} value={reference} onChange={(event) => setReference(event.target.value)} maxLength={120} placeholder={method==="bank_transfer"?"Actual bank transaction reference":"External transaction or receipt"} className="mt-1.5 w-full px-3 py-2.5 border border-slate-200 rounded-xl" />
             </label>
             <label>
               <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">Date received</span>

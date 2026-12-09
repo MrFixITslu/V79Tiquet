@@ -4,6 +4,7 @@ import db from "./db.js";
 import { provisionHubIdentity } from "./hubProvisioning.js";
 import { hubTeamRoles } from "./hubTeamAccess.js";
 import { createOrganizationNameSyncHandler } from "./organizationNameSync.js";
+import { createPrivatePricingHandler } from "./private-pricing-handler.mjs";
 
 const router = express.Router();
 const MAX_SKEW_MS = 5 * 60 * 1000;
@@ -62,6 +63,15 @@ router.post("/organization/name/sync", (req,res,next) => {
   return verifySignedPlatformRequest(req,res,next,String(process.env.V79_ORG_NAME_TIQ_SECRET || ""));
 },
   createOrganizationNameSyncHandler(db));
+// Dedicated confidential pricing route, before the broad platform middleware.
+// Disabled until a separate pricing secret and exact owner mapping are configured.
+router.post("/private-pricing/rates", createPrivatePricingHandler({
+  db,
+  secret: String(process.env.V79_PRIVATE_PRICING_SECRET || ""),
+  ownerOrganizationId: String(process.env.V79_PRIVATE_PRICING_ORG_ID || ""),
+  ownerHubUserId: String(process.env.V79_PRIVATE_PRICING_OWNER_ID || ""),
+  labourReceiptSecret: String(process.env.V79_ACTUAL_LABOUR_RECEIPT_SECRET || ""),
+}));
 router.use((req,res,next) =>
   verifySignedPlatformRequest(req,res,next,String(process.env.V79_PLATFORM_SHARED_SECRET || "")));
 
@@ -396,4 +406,15 @@ router.put("/admin/accounts/:id/plan/:plan", async (req, res) => {
   }
 });
 
+// Minimal signed proof of the exact accepted conversion in the configured intake account.
+router.get("/conversion-proof/:organizationId/:jobId/:acceptanceDigest",async(req,res)=>{
+ res.setHeader("Cache-Control","no-store");
+ const {organizationId,jobId,acceptanceDigest}=req.params;
+ if(!validAccountId(organizationId)||!validAccountId(jobId)||! /^[a-f0-9]{64}$/.test(acceptanceDigest)||req.originalUrl.includes("?"))return res.sendStatus(404);
+ try{
+  const rows=await db.prepare("SELECT r.event_id,r.created_at,r.payload_fingerprint FROM website_conversion_receipts r JOIN accounts a ON a.id=r.account_id JOIN jobs j ON j.id=r.job_id AND j.account_id=r.account_id AND j.intakeEventId=r.event_id AND j.clientId=r.client_id JOIN clients c ON c.id=r.client_id AND c.account_id=r.account_id WHERE r.account_id=? AND a.hub_organization_id=? AND a.status='active' AND r.job_id=? AND r.acceptance_reference_digest=? AND r.payload_fingerprint IS NOT NULL AND j.status<>'cancelled' LIMIT 2").all(process.env.INTAKE_ACCOUNT_ID||"default_account",organizationId,jobId,acceptanceDigest);
+  if(rows.length!==1)return res.sendStatus(404);
+  const v=rows[0];return res.json({organizationId,jobId,acceptanceDigest,eventId:v.event_id,payloadFingerprint:v.payload_fingerprint,recordedAt:v.created_at});
+ }catch{return res.sendStatus(503);}
+});
 export default router;

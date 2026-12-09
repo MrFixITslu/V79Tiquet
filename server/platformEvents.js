@@ -1,3 +1,4 @@
+import { financialEventReview } from './platformEventCurrency.js';
 import { verifiedEventOrganization, ORGANIZATION_REVIEW_REQUIRED } from "./platformEventOrganization.js";
 import crypto from "node:crypto";
 import { v4 as uuidv4 } from "uuid";
@@ -61,12 +62,14 @@ export async function queuePlatformEvent({
   payload = {},
   occurredAt = new Date().toISOString(),
   eventId = uuidv4(),
-}) {
+}, transaction = null) {
   if (!accountId || !type) return null;
-  await db.prepare(`
+  const review = financialEventReview(type, payload);
+  const store = transaction || db;
+  await store.prepare(`
     INSERT INTO platform_event_outbox
-      (id, account_id, hub_organization_id, event_type, subject_id, correlation_id, occurred_at, payload_json, status, attempts, next_attempt_at, created_at)
-    VALUES (?, ?, (SELECT hub_organization_id FROM accounts WHERE id = ?), ?, ?, ?, ?, ?, 'pending', 0, ?, ?)
+      (id, account_id, hub_organization_id, event_type, subject_id, correlation_id, occurred_at, payload_json, status, attempts, next_attempt_at, created_at, last_error)
+    VALUES (?, ?, (SELECT hub_organization_id FROM accounts WHERE id = ?), ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
     ON CONFLICT DO NOTHING
   `).run(
     eventId,
@@ -77,10 +80,12 @@ export async function queuePlatformEvent({
     correlationId == null ? null : String(correlationId),
     occurredAt,
     JSON.stringify(payload || {}),
+    review ? 'failed' : 'pending',
     new Date().toISOString(),
-    new Date().toISOString()
+    new Date().toISOString(),
+    review
   );
-  setImmediate(() => flushPlatformEvents().catch(err => logger.warn(`[V79 Hub Events] Flush failed: ${err.message}`)));
+  if (!transaction) setImmediate(() => flushPlatformEvents().catch(err => logger.warn(`[V79 Hub Events] Flush failed: ${err.message}`)));
   return eventId;
 }
 

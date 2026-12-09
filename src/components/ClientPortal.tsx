@@ -288,7 +288,7 @@ export function ClientPortal({ token }: { token: string }) {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center text-slate-100 p-4">
+      <div className="v79-client-portal min-h-screen bg-slate-900 flex flex-col items-center justify-center text-slate-100 p-4">
         <Loader2 className="w-10 h-10 text-indigo-500 animate-spin mb-4" />
         <p className="text-sm font-semibold tracking-wide text-slate-300">Loading Client Portal...</p>
       </div>
@@ -297,7 +297,7 @@ export function ClientPortal({ token }: { token: string }) {
 
   if (error || !data) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4 text-center">
+      <div className="v79-client-portal min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4 text-center">
         <div className="w-16 h-16 bg-red-500/10 text-red-400 rounded-2xl flex items-center justify-center mb-4">
           <AlertCircle className="w-8 h-8" />
         </div>
@@ -327,7 +327,7 @@ export function ClientPortal({ token }: { token: string }) {
   const remainingAmount = payments.outstandingAmount;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased">
+    <div className="v79-client-portal min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased">
       {(successToast || paymentError) && (
         <div className={`max-w-6xl w-full mx-auto mt-5 px-6`}>
           <div className={`rounded-2xl border px-4 py-3 text-sm ${paymentError ? "border-rose-500/30 bg-rose-500/10 text-rose-200" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"}`}>
@@ -429,6 +429,8 @@ export function ClientPortal({ token }: { token: string }) {
                 return (
                   <div
                     key={st.id}
+                    data-portal-stage={isCurrent ? "current" : isPassed ? "complete" : "upcoming"}
+                    aria-current={isCurrent ? "step" : undefined}
                     className={`p-3 rounded-2xl border transition-all ${
                       isCurrent
                         ? "bg-indigo-600/20 border-indigo-500 text-white shadow-lg shadow-indigo-950/50"
@@ -447,7 +449,7 @@ export function ClientPortal({ token }: { token: string }) {
                       </span>
                       {isCurrent && <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-ping" />}
                     </div>
-                    <p className="text-xs font-semibold leading-tight line-clamp-1">{st.label}</p>
+                    <p className="text-xs font-semibold leading-tight break-words">{st.label}</p>
                   </div>
                 );
               })}

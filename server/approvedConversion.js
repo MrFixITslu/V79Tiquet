@@ -46,7 +46,8 @@ export async function persistApprovedConversion(db, {accountId, body, job, clien
       job.id,job.title,client.name,job.description,now,job.billingEmail||client.email,client.id,job.amount??null,job.secureToken,job.secureTokenExpires,accountId,now,eventId,now);
     await tx.prepare("INSERT INTO job_tags (job_id, tag, account_id) VALUES (?, ?, ?)").run(job.id,"Website Lead",accountId);
     await tx.prepare('INSERT INTO activity_logs (id,job_id,action,timestamp,"user",account_id) VALUES (?, ?, ?, ?, ?, ?)').run(activityId,job.id,"Job created from approved CRM conversion",now,"Website Intake",accountId);
-    await tx.prepare("INSERT INTO website_conversion_receipts (event_id,account_id,job_id,client_id,created_at,payload_fingerprint) VALUES (?,?,?,?,?,?)").run(eventId,accountId,job.id,client.id,now,fingerprint);
+    const acceptanceDigest=body.version===2?createHash("sha256").update(body.acceptanceReference).digest("hex"):null;
+    await tx.prepare("INSERT INTO website_conversion_receipts (event_id,account_id,job_id,client_id,created_at,payload_fingerprint,acceptance_reference_digest) VALUES (?,?,?,?,?,?,?)").run(eventId,accountId,job.id,client.id,now,fingerprint,acceptanceDigest);
     return {action:"created",jobId:job.id,clientId:client.id};
   })();
 }

@@ -129,7 +129,7 @@ export async function posJobRequest({baseUrl,secret,organizationId,payload,fetch
 }
 export async function sweepJobStock({db,baseUrl,secret,enabled,organizationId,fetchImpl=fetch}){
  if(!enabled||!baseUrl||!secret||!organizationId)return {disabled:true};
- const rows=(await db.query("SELECT o.operation_id,o.account_id,o.job_id,o.command,o.approval_id FROM job_stock_operations o JOIN accounts a ON a.id=o.account_id JOIN jobs j ON j.id=o.job_id AND j.account_id=o.account_id JOIN tiquet_planning_outbox p ON p.account_id=o.account_id AND p.job_id=o.job_id AND p.event_id=o.approval_id WHERE a.hub_organization_id=$1 AND j.quoteApproved=1 AND ((o.status IN ('pending','retry') AND (o.next_attempt_at IS NULL OR o.next_attempt_at<=NOW())) OR (o.status='sending' AND o.lease_until<NOW())) ORDER BY o.created_at LIMIT 8",[organizationId])).rows;
+ const rows=(await db.query("SELECT o.operation_id,o.account_id,o.job_id,o.command,o.approval_id FROM job_stock_operations o JOIN accounts a ON a.id=o.account_id JOIN jobs j ON j.id=o.job_id AND j.account_id=o.account_id JOIN tiquet_planning_outbox p ON p.account_id=o.account_id AND p.job_id=o.job_id AND p.event_id=o.approval_id WHERE a.hub_organization_id=$1 AND p.hub_organization_id=a.hub_organization_id AND j.quoteApproved=1 AND ((o.status IN ('pending','retry') AND (o.next_attempt_at IS NULL OR o.next_attempt_at<=NOW())) OR (o.status='sending' AND o.lease_until<NOW())) ORDER BY o.created_at LIMIT 8",[organizationId])).rows;
  let processed=0;
  for(const row of rows){
   const claim=(await db.query("UPDATE job_stock_operations SET status='sending',attempts=attempts+1,lease_until=NOW()+INTERVAL '90 seconds' WHERE operation_id=$1 AND ((status IN ('pending','retry') AND (next_attempt_at IS NULL OR next_attempt_at<=NOW())) OR (status='sending' AND lease_until<NOW())) RETURNING operation_id,attempts",[row.operation_id])).rows[0];
@@ -153,7 +153,7 @@ export async function sweepJobStock({db,baseUrl,secret,enabled,organizationId,fe
 
 export async function sweepMaterialCosts({db,baseUrl,secret,fetchImpl=fetch}){
  if(!baseUrl||!/^https:\/\//.test(baseUrl)||!secret||secret.length<32)return {disabled:true};
- const rows=(await db.query("SELECT o.operation_id,o.account_id,o.job_id,o.approval_id,o.receipt,p.project_id,a.hub_organization_id FROM job_stock_operations o JOIN tiquet_planning_outbox p ON p.account_id=o.account_id AND p.job_id=o.job_id AND p.event_id=o.approval_id JOIN accounts a ON a.id=o.account_id WHERE o.status='sent' AND o.command->>'action'='consume' AND o.finance_status='pending' AND p.status='sent' AND p.project_id IS NOT NULL AND a.hub_organization_id IS NOT NULL ORDER BY o.created_at LIMIT 8")).rows;
+ const rows=(await db.query("SELECT o.operation_id,o.account_id,o.job_id,o.approval_id,o.receipt,p.project_id,a.hub_organization_id FROM job_stock_operations o JOIN tiquet_planning_outbox p ON p.account_id=o.account_id AND p.job_id=o.job_id AND p.event_id=o.approval_id JOIN accounts a ON a.id=o.account_id WHERE o.status='sent' AND o.command->>'action'='consume' AND o.finance_status='pending' AND p.status='sent' AND p.project_id IS NOT NULL AND p.hub_organization_id=a.hub_organization_id ORDER BY o.created_at LIMIT 8")).rows;
  let recorded=0;
  for(const row of rows){
   try{

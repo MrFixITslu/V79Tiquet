@@ -187,7 +187,7 @@ export default function App() {
       }
     }
   }, [clients]);
-  const { items: employees, setItems: setEmployees } = useSyncedCollection<Employee>("/employees", authenticated && canAccess("payroll"));
+  const { items: employees, setItems: setEmployees, reload: reloadEmployees } = useSyncedCollection<Employee>("/employees", authenticated && canAccess("payroll"));
   const { items: payrollRecords, setItems: setPayrollRecords } = useSyncedCollection<PayrollRecord>("/payroll", authenticated && canAccess("payroll"));
   const { items: users, setItems: setUsers } = useSyncedCollection<AppUser>("/users", authenticated && currentUser?.role === "Admin");
   const { items: industries, setItems: setIndustries } = useSyncedCollection<Industry>("/industries", authenticated && canAccess("clients"));
@@ -269,7 +269,7 @@ export default function App() {
   }
 
   if (!authenticated) {
-    window.location.replace("/api/platform/start");
+    window.location.replace(window.location.pathname === "/" && !window.location.search && !window.location.hash ? "/brand/official/v1/public-preview-v1.html" : "/api/platform/start");
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="text-center">
@@ -428,6 +428,7 @@ export default function App() {
           {activeTab === "payroll" && (
             <Payroll
               employees={employees}
+              reloadEmployees={reloadEmployees}
               setEmployees={setEmployees}
               payrollRecords={payrollRecords}
               setPayrollRecords={setPayrollRecords}

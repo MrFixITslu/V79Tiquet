@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+const ORG=/^[A-Za-z0-9._:-]{8,180}$/;
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function planningEventId(accountId,jobId) {
   const hash=crypto.createHash('sha256').update(JSON.stringify([accountId,jobId])).digest('hex');
@@ -36,13 +38,15 @@ export async function queueTiquetPlanningApproval(tx,{jobId,accountId,approvedAt
   const id=planningEventId(accountId,jobId);
   const job=(await tx.query('SELECT j.amount,j.depositPolicy,s.currency FROM jobs j LEFT JOIN settings s ON s.account_id=j.account_id WHERE j.id=$1 AND j.account_id=$2 FOR UPDATE OF j',[jobId,accountId])).rows[0];
   if(!job) throw Object.assign(new Error('Job not found'),{statusCode:404});
+  const account=(await tx.query('SELECT hub_organization_id FROM accounts WHERE id=$1 FOR SHARE',[accountId])).rows[0];
+  if(!ORG.test(account?.hub_organization_id||'')) throw Object.assign(new Error('Verified Hub organisation required before approval.'),{statusCode:409});
   const finance=snapshotCommercialTerms(job);
   await tx.query(
     'INSERT INTO tiquet_planning_outbox '+
-    '(account_id,job_id,event_id,approved_at,status,attempts,commercial_snapshot)'+
-    " VALUES($1,$2,$3,$4,'pending',0,$5::jsonb) "+
+    '(account_id,job_id,event_id,approved_at,status,attempts,commercial_snapshot,hub_organization_id)'+
+    " VALUES($1,$2,$3,$4,'pending',0,$5::jsonb,$6) "+
     'ON CONFLICT(account_id,job_id) DO NOTHING',
-    [accountId,jobId,id,approvedAt,JSON.stringify(finance)]
+    [accountId,jobId,id,approvedAt,JSON.stringify(finance),account.hub_organization_id]
   );
   return id;
 }
@@ -55,8 +59,8 @@ export async function deliverPlanningApproval({db,fetchImpl=fetch,baseUrl,secret
   const account=(await db.query('SELECT hub_organization_id FROM accounts WHERE id=$1',
     [row.accountId])).rows[0];
   if(!job)return {kind:'permanent',reason:'Ticket missing'};
-  if(!account?.hub_organization_id)return {kind:'retry',reason:'Hub organisation not provisioned'};
-  const payload=planningApprovalPayload(row,job,account.hub_organization_id);
+  if(!ORG.test(row.pinnedOrganizationId||'')||account?.hub_organization_id!==row.pinnedOrganizationId)return {kind:'permanent',reason:'Approval organisation requires explicit reconciliation'};
+  const payload=planningApprovalPayload(row,job,row.pinnedOrganizationId);
   const response=await fetchImpl(baseUrl.replace(/\/$/,'')+
     '/api/gateway/webhooks/tiquet/planning/approved',{
       method:'POST',
@@ -65,7 +69,7 @@ export async function deliverPlanningApproval({db,fetchImpl=fetch,baseUrl,secret
     });
   if(response.ok){
     const body=await response.json();
-    if(!body?.projectId)return {kind:'retry',reason:'FFPRO omitted project ID'};
+    if(body?.ok!==true||!UUID.test(body?.projectId||''))return {kind:'retry',reason:'FFPRO acknowledgement invalid'};
     return {kind:'sent',projectId:body.projectId};
   }
   if(response.status===401||response.status===403||response.status===409)

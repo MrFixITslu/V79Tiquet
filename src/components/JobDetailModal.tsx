@@ -46,6 +46,33 @@ export function JobDetailModal({
   onChanged?: () => Promise<void>;
   canConfirmCustomer?: boolean;
 }) {
+  const [portalPath,setPortalPath]=useState("");
+  const [portalBusy,setPortalBusy]=useState(false);
+  const [portalNotice,setPortalNotice]=useState("");
+  const portalRequest=React.useRef(0);
+  useEffect(()=>{
+    portalRequest.current++;
+    setPortalPath("");setPortalNotice("");setPortalBusy(false);
+    return ()=>{portalRequest.current++;};
+  },[job.id,job.status,canConfirmCustomer]);
+  const copyCustomerPortalLink=async()=>{
+    if(!canConfirmCustomer||portalBusy)return;
+    const request=++portalRequest.current;
+    setPortalBusy(true);setPortalPath("");setPortalNotice("");
+    try{
+      const r=await api.get<{path:string}>("/jobs/"+encodeURIComponent(job.id)+"/customer-portal-link");
+      if(request!==portalRequest.current)return;
+      if(!/^\/portal\/[A-Za-z0-9_-]{32,180}$/.test(r.path))throw new Error("Invalid customer portal link.");
+      setPortalPath(r.path);
+      try{
+        await navigator.clipboard.writeText(new URL(r.path,window.location.origin).href);
+        if(request===portalRequest.current)setPortalNotice("Customer portal link copied. Share only with the intended customer.");
+      }catch{
+        if(request===portalRequest.current)setPortalNotice("Clipboard unavailable. Select the link below to copy it manually.");
+      }
+    }catch(e){if(request===portalRequest.current)setPortalNotice(e instanceof Error?e.message:"Customer portal unavailable.");}
+    finally{if(request===portalRequest.current)setPortalBusy(false);}
+  };
   const [delivery,setDelivery]=useState<{submissionId:string;evidenceReference:string;submittedAt:string;acceptedAt:string|null}|null>(null);
   const [deliveryLoaded,setDeliveryLoaded]=useState(false);
   const [deliveryEvidence,setDeliveryEvidence]=useState("");
@@ -297,6 +324,18 @@ export function JobDetailModal({
           {["in-progress","review","completed","invoiced","paid"].includes(job.status) && (
             <section className="rounded-xl border border-slate-200 p-4 space-y-3">
               <h3 className="text-sm font-semibold">Delivery and customer acceptance</h3>
+              {canConfirmCustomer && <div className="space-y-2">
+                <button type="button" disabled={portalBusy} onClick={copyCustomerPortalLink}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-indigo-700 disabled:opacity-50">
+                  {portalBusy?"Loading link…":"Copy Customer Portal Link"}
+                </button>
+                {portalNotice && <p role="status" className="text-xs text-slate-600">{portalNotice}</p>}
+                {portalPath && <div className="space-y-2">
+                  <input readOnly aria-label="Customer portal link" value={new URL(portalPath,window.location.origin).href}
+                    onFocus={e=>e.currentTarget.select()} className="w-full rounded-lg border border-slate-300 p-2 text-xs"/>
+                  <a href={portalPath} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-indigo-700">Open Customer Portal</a>
+                </div>}
+              </div>}
               {deliveryError && <p role="alert" className="text-sm text-red-700">{deliveryError}</p>}
               {delivery ? <div className="text-sm text-slate-600">
                 <p>{delivery.evidenceReference}</p>

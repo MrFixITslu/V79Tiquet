@@ -12,7 +12,8 @@ test('Only approved FFPRO linked jobs are queued on invoicing with idempotency',
   const b=await queueTiquetPlanningClosure(tx,{accountId:'acct-1',jobId:'job-123',
     invoicedAt:'2026-11-14T15:01:00.000Z'});
   assert.equal(a,b);assert.match(a,/^tiquet-close-[a-f0-9]{48}$/);
-  assert.match(queries[0].sql,/status='sent' AND project_id IS NOT NULL/);
+  assert.match(queries[0].sql,/p.status='sent' AND p.project_id IS NOT NULL/);
+  assert.match(queries[0].sql,/a.hub_organization_id=p.hub_organization_id/);
   assert.match(queries[0].sql,/ON CONFLICT\(account_id,job_id\) DO NOTHING/);
 });
 const row={accountId:'acct-1',jobId:'job-123',
