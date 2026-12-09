@@ -161,7 +161,7 @@ export interface Job {
   invoiceSentAt?: string | null;
   invoiceSentTo?: string | null;
   intakeEventId?: string | null;
-  websiteAckStatus?: "queued" | "sending" | "failed" | "sent" | null;
+  websiteAckStatus?: "queued" | "sending" | "failed" | "not_sent" | "requires_review" | "sent" | null;
   websiteAckSentAt?: string | null;
   websiteAckAttempts?: number;
   contactOutcome?: "confirmed" | "callback" | "declined" | null;

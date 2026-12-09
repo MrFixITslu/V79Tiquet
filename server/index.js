@@ -2077,18 +2077,17 @@ app.post("/api/jobs/:id/retry-acknowledgement", authenticateToken, requireAdmin,
     if (!job) return res.status(404).json({ error: "Ticket not found" });
     if (!isWebsiteEvent(job.intakeEventId) || !job.websiteAckStatus)
       return res.status(409).json({ error: "Acknowledgements are only available for new website enquiries." });
-    if (job.websiteAckStatus === "sent")
-      return res.status(409).json({ error: "An acknowledgement was already accepted by the email service." });
-    if (job.websiteAckStatus === "sending" && job.websiteAckLeaseAt &&
-        Date.now() - Date.parse(job.websiteAckLeaseAt) < 5 * 60_000)
-      return res.status(409).json({ error: "The acknowledgement is being sent. Check again shortly." });
-    await db.prepare([
+    if (!["queued", "not_sent"].includes(job.websiteAckStatus))
+      return res.status(409).json({ error: "Acknowledgement is sent, in progress or requires delivery review. Do not resend without confirmed non-delivery." });
+    const reset = await db.prepare([
       "UPDATE jobs SET websiteAckStatus = 'queued', websiteAckAttempts = 0,",
       "websiteAckRetryAt = ?, websiteAckLeaseAt = NULL",
-      "WHERE id = ? AND account_id = ? AND websiteAckStatus <> 'sent'"
+      "WHERE id = ? AND account_id = ? AND websiteAckStatus IN ('queued','not_sent')"
     ].join(" ")).run(new Date().toISOString(), job.id, accountId);
+    if (reset.changes !== 1) return res.status(409).json({ error: "Acknowledgement state changed. Reload before retrying." });
     const attempt = await websiteAckWorker.process(job.id);
-    return res.json({ success: attempt.accepted, acknowledged: attempt.accepted, retryScheduled: !attempt.accepted });
+    return res.json({ success: attempt.accepted, acknowledged: attempt.accepted,
+      retryScheduled: attempt.retryScheduled === true, requiresReview: attempt.requiresReview === true });
   } catch (error) {
     logger.error("Ticket acknowledgement retry failed", { jobId: req.params.id, error: error.message });
     return res.status(503).json({ error: "Could not retry acknowledgement." });
