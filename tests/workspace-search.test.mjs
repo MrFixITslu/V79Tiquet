@@ -19,8 +19,14 @@ async function invoke({req=request(),role='Staff',permissions=['jobs'],entitled=
       lookups++;assert.deepEqual(args,['org-a','user-a']);
       return {rows:[{account_id:'account-a',id:'local-a',role,permissions:changeRole&&lookups>1?[]:permissions}]};
     }
-    queried++;assert.deepEqual(args,['account-a','fixture']);
-    assert.match(sql,/WHERE account_id=\$1/);assert.match(sql,/LIMIT 10/);
+    queried++;
+    if(sql.startsWith('SELECT j.id')){
+      assert.deepEqual(args,['account-a','org-a','local-a','user-a',role,JSON.stringify(permissions),'fixture']);
+      assert.match(sql,/u.permissions IS NOT DISTINCT FROM \$6/);
+    }else{
+      assert.deepEqual(args,['account-a','fixture']);assert.match(sql,/WHERE account_id=\$1/);
+    }
+    assert.match(sql,/LIMIT 10/);
     return {rows:[{id:'job-a',title:'fixture job'}]};
   }};
   await createWorkspaceSearch({db,secret:configured?secret:'',now,checkSession:async()=>active,checkEntitlement:async()=>entitled})(req,response);
@@ -28,7 +34,7 @@ async function invoke({req=request(),role='Staff',permissions=['jobs'],entitled=
 }
 test('authorised job projection is bounded and identity-bound',async()=>{
   const {response,queried}=await invoke();
-  assert.equal(response.code,200);assert.equal(queried,1);
+  assert.equal(response.code,200);assert.equal(queried,2);
   assert.deepEqual(response.value,{requestId:'req-a',tenantId:'org-a',scopedUserId:'user-a',results:[{type:'job',id:'job-a',label:'fixture job',reference:'job-a'}]});
 });
 test('denied identity, missing job permission, bad signature and unset secret disclose no jobs',async()=>{

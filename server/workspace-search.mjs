@@ -39,11 +39,16 @@ export function createWorkspaceSearch({db,secret,checkSession,checkEntitlement,n
       if(!actor)return res.status(403).json({error:'Search unavailable'});
       const q=b.query.trim();
       const jobs=(await db.query("SELECT id,title FROM jobs WHERE account_id=$1 AND (lower(id)=lower($2) OR strpos(lower(title),lower($2))>0) ORDER BY createdAt DESC,id LIMIT 10",[actor.account_id,q])).rows;
+      if(!await live())return res.status(403).json({error:'Search unavailable'});
       const current=await readActor();
-      if(!current||current.id!==actor.id||current.account_id!==actor.account_id||!await live())
+      if(!current||current.id!==actor.id||current.account_id!==actor.account_id)
         return res.status(403).json({error:'Search unavailable'});
+      // The final query also enforces the current mapping and role, so a
+      // removed account or changed permission cannot return an older snapshot.
+      const permittedJobs=(await db.query("SELECT j.id,j.title FROM jobs j JOIN accounts a ON a.id=j.account_id JOIN users u ON u.account_id=a.id WHERE j.account_id=$1 AND a.hub_organization_id=$2 AND a.status='active' AND u.id=$3 AND u.hub_user_id=$4 AND u.oauth_provider='v79-hub' AND u.role=$5 AND u.permissions IS NOT DISTINCT FROM $6 AND (lower(j.id)=lower($7) OR strpos(lower(j.title),lower($7))>0) ORDER BY j.createdAt DESC,j.id LIMIT 10",[current.account_id,b.organizationId,current.id,b.scopedUserId,current.role,Array.isArray(current.permissions)?JSON.stringify(current.permissions):current.permissions??null,q])).rows;
+      const seen=new Set(jobs.map(j=>String(j.id)));
       return res.json({requestId:b.requestId,tenantId:b.organizationId,scopedUserId:b.scopedUserId,
-        results:jobs.map(j=>({type:'job',id:String(j.id),label:String(j.title).slice(0,500),reference:String(j.id)}))});
+        results:permittedJobs.filter(j=>seen.has(String(j.id))).map(j=>({type:'job',id:String(j.id),label:String(j.title).slice(0,500),reference:String(j.id)}))});
     }catch{return res.status(503).json({error:'Search unavailable'});}
   };
 }
