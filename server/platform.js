@@ -423,9 +423,9 @@ router.get("/conversion-proof/:organizationId/:jobId/:acceptanceDigest",async(re
  const {organizationId,jobId,acceptanceDigest}=req.params;
  if(!validAccountId(organizationId)||!validAccountId(jobId)||! /^[a-f0-9]{64}$/.test(acceptanceDigest)||req.originalUrl.includes("?"))return res.sendStatus(404);
  try{
-  const rows=await db.prepare("SELECT r.event_id,r.created_at,r.payload_fingerprint FROM website_conversion_receipts r JOIN accounts a ON a.id=r.account_id JOIN jobs j ON j.id=r.job_id AND j.account_id=r.account_id AND j.intakeEventId=r.event_id AND j.clientId=r.client_id JOIN clients c ON c.id=r.client_id AND c.account_id=r.account_id WHERE r.account_id=? AND a.hub_organization_id=? AND a.status='active' AND r.job_id=? AND r.acceptance_reference_digest=? AND r.payload_fingerprint IS NOT NULL AND j.status<>'cancelled' LIMIT 2").all(process.env.INTAKE_ACCOUNT_ID||"default_account",organizationId,jobId,acceptanceDigest);
+  const rows=await db.prepare("SELECT r.event_id,r.created_at,r.payload_fingerprint,r.commitment_id,r.commitment_digest,r.customer_organization_id FROM website_conversion_receipts r JOIN accounts a ON a.id=r.account_id JOIN jobs j ON j.id=r.job_id AND j.account_id=r.account_id AND j.intakeEventId=r.event_id AND j.clientId=r.client_id JOIN clients c ON c.id=r.client_id AND c.account_id=r.account_id WHERE r.account_id=? AND a.hub_organization_id=? AND a.status='active' AND r.job_id=? AND r.acceptance_reference_digest=? AND r.payload_fingerprint IS NOT NULL AND j.status<>'cancelled' LIMIT 2").all(process.env.INTAKE_ACCOUNT_ID||"default_account",organizationId,jobId,acceptanceDigest);
   if(rows.length!==1)return res.sendStatus(404);
-  const v=rows[0];return res.json({organizationId,jobId,acceptanceDigest,eventId:v.event_id,payloadFingerprint:v.payload_fingerprint,recordedAt:v.created_at});
+  const v=rows[0];return res.json({organizationId,jobId,acceptanceDigest,eventId:v.event_id,payloadFingerprint:v.payload_fingerprint,recordedAt:v.created_at,...(v.commitment_id?{commitmentId:v.commitment_id,commitmentDigest:v.commitment_digest,customerOrganizationId:v.customer_organization_id}:{})});
  }catch{return res.sendStatus(503);}
 });
 export default router;
