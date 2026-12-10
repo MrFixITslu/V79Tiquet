@@ -42,10 +42,9 @@ export async function queueTiquetPlanningApproval(tx,{jobId,accountId,approvedAt
   if(!ORG.test(account?.hub_organization_id||'')) throw Object.assign(new Error('Verified Hub organisation required before approval.'),{statusCode:409});
   const finance=snapshotCommercialTerms(job);
   if(job.intakeEventId){
-    const receipt=(await tx.query('SELECT commitment_id,commitment_digest,customer_organization_id,event_id FROM website_conversion_receipts WHERE account_id=$1 AND job_id=$2 AND event_id=$3',[accountId,jobId,job.intakeEventId])).rows[0];
+    const receipt=(await tx.query('SELECT commitment_id,commitment_digest,customer_organization_id,event_id,commitment_value_minor FROM website_conversion_receipts WHERE account_id=$1 AND job_id=$2 AND event_id=$3',[accountId,jobId,job.intakeEventId])).rows[0];
     if(receipt?.commitment_id){
-      const pinned=(await tx.query('SELECT amount FROM jobs WHERE account_id=$1 AND id=$2 FOR SHARE',[accountId,jobId])).rows[0];
-      if(!pinned||finance.currency!=="XCD"||!receipt.commitment_digest||!receipt.customer_organization_id)throw Object.assign(Error("Commitment provenance requires reconciliation."),{statusCode:409});
+      if(receipt.commitment_value_minor==null||Number(receipt.commitment_value_minor)!==finance.agreedValueMinor||finance.currency!=="XCD"||!receipt.commitment_digest||!receipt.customer_organization_id)throw Object.assign(Error("Commitment provenance requires reconciliation."),{statusCode:409});
       finance.commitment={commitmentId:receipt.commitment_id,commitmentDigest:receipt.commitment_digest,customerOrganizationId:receipt.customer_organization_id,eventId:receipt.event_id};
     }
   }

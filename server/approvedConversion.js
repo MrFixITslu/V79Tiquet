@@ -50,7 +50,7 @@ export async function persistApprovedConversion(db, {accountId, body, job, clien
     await tx.prepare('INSERT INTO activity_logs (id,job_id,action,timestamp,"user",account_id) VALUES (?, ?, ?, ?, ?, ?)').run(activityId,job.id,"Job created from approved CRM conversion",now,"Website Intake",accountId);
     const acceptanceDigest=[2,3].includes(body.version)?createHash("sha256").update(body.acceptanceReference).digest("hex"):null;
     await tx.prepare("INSERT INTO website_conversion_receipts (event_id,account_id,job_id,client_id,created_at,payload_fingerprint,acceptance_reference_digest) VALUES (?,?,?,?,?,?,?)").run(eventId,accountId,job.id,client.id,now,fingerprint,acceptanceDigest);
-    if(body.version===3)await tx.prepare("UPDATE website_conversion_receipts SET commitment_id=?,commitment_digest=?,customer_organization_id=? WHERE event_id=? AND account_id=?").run(body.commitmentId,body.commitmentDigest,body.customerOrganizationId,eventId,accountId);
+    if(body.version===3)await tx.prepare("UPDATE website_conversion_receipts SET commitment_id=?,commitment_digest=?,customer_organization_id=?,commitment_value_minor=? WHERE event_id=? AND account_id=?").run(body.commitmentId,body.commitmentDigest,body.customerOrganizationId,body.contractValueMinor,eventId,accountId);
     return {action:"created",jobId:job.id,clientId:client.id};
   })();
 }
