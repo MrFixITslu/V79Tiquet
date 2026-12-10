@@ -25,7 +25,7 @@ test('commercial snapshots use real recorded facts and hold inconsistent settlem
 test('closure does not issue a request until acceptance and payment evidence are present',async()=>{
  let calls=0;
  const data={organizationId:'qa-org',status:'invoiced',amount:125,paid:125,acceptedAt:'2026-11-24T10:00:00Z',invoiceSentAt:'2026-11-24T11:00:00Z'};
- const args={db:{query:async()=>({rows:[data]}),prepare:sql=>({get:async()=>({lines:[],reviewed_at:'QA'}),all:async()=>[]})},row:{accountId:'qa-account',jobId:'qa-job',projectId:'qa-project'},baseUrl:'https://example.invalid',secret:'synthetic-qa-'.repeat(4),fetchImpl:async()=>{calls++;return {ok:true}}};
+ const args={db:{query:async()=>({rows:[data]}),prepare:sql=>({get:async()=>({lines:[],reviewed_at:'QA'}),all:async()=>[]})},row:{accountId:'qa-account',jobId:'qa-job',projectId:'qa-project'},baseUrl:'https://example.invalid',secret:'synthetic-qa-'.repeat(4),fetchImpl:async()=>{calls++;return new Response(JSON.stringify({ok:true,projectId:'qa-project',state:'closed'}),{status:200})}};
  assert.equal((await sendTiquetPlanningClosure(args)).kind,'retry');assert.equal(calls,0);
  data.status='paid';data.paid=124.99;
  assert.equal((await sendTiquetPlanningClosure(args)).kind,'retry');assert.equal(calls,0);
