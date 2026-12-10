@@ -49,7 +49,12 @@ export async function sendTiquetPlanningClosure({
         jobId:row.jobId,projectId:row.projectId}),
       redirect:"error",signal:AbortSignal.timeout(8500)
     });
-  if(response.ok)return {kind:'sent'};
+  if(response.ok){
+    const receipt=await response.json().catch(()=>null);
+    if(receipt?.ok===true&&receipt.projectId===row.projectId&&receipt.state==='closed')
+      return {kind:'sent'};
+    return {kind:'retry',reason:'FFPRO closure acknowledgement did not match the project'};
+  }
   if([401,403].includes(response.status))
     return {kind:'permanent',reason:'FFPRO rejected closure credentials ('+response.status+')'};
   return {kind:'retry',reason:'FFPRO closure not ready ('+response.status+')'};
