@@ -5,6 +5,9 @@ import { provisionHubIdentity } from "./hubProvisioning.js";
 import { hubTeamRoles } from "./hubTeamAccess.js";
 import { createOrganizationNameSyncHandler } from "./organizationNameSync.js";
 import { createPrivatePricingHandler } from "./private-pricing-handler.mjs";
+import { createWorkspaceSearch } from "./workspace-search.mjs";
+import { createHubEntitlementChecker } from "./hubEntitlementRevalidation.js";
+import { createHubSessionStatusChecker } from "./hubSessionStatus.js";
 
 const router = express.Router();
 const MAX_SKEW_MS = 5 * 60 * 1000;
@@ -71,6 +74,14 @@ router.post("/private-pricing/rates", createPrivatePricingHandler({
   ownerOrganizationId: String(process.env.V79_PRIVATE_PRICING_ORG_ID || ""),
   ownerHubUserId: String(process.env.V79_PRIVATE_PRICING_OWNER_ID || ""),
   labourReceiptSecret: String(process.env.V79_ACTUAL_LABOUR_RECEIPT_SECRET || ""),
+}));
+// Search has a separate credential and grants no platform mutation authority.
+const searchEnabled=process.env.V79_TIQUET_SESSION_BINDING_ENABLED==="1"&&process.env.V79_ENTITLEMENT_RECHECK_ENABLED==="1"&&
+  String(process.env.V79_TIQ_WORKSPACE_SEARCH_SECRET||"").length>=32;
+router.post("/workspace-search",createWorkspaceSearch({
+  db,secret:String(process.env.V79_TIQ_WORKSPACE_SEARCH_SECRET||""),
+  checkEntitlement:searchEnabled?createHubEntitlementChecker({product:"tiquet",hubUrl:process.env.V79_HUB_INTERNAL_URL,secret:process.env.V79_TIQUET_LAUNCH_SECRET}):null,
+  checkSession:searchEnabled?createHubSessionStatusChecker({hubUrl:process.env.V79_HUB_INTERNAL_URL,secret:process.env.V79_TIQUET_LAUNCH_SECRET}):null
 }));
 router.use((req,res,next) =>
   verifySignedPlatformRequest(req,res,next,String(process.env.V79_PLATFORM_SHARED_SECRET || "")));
