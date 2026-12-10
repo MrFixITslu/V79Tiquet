@@ -9,6 +9,7 @@ import {settlementPosition,paymentPosition,persistVerifiedProviderPayment,propos
 import {startTiquetDashboard} from "./tiquet-dashboard-outbox.mjs";
 import { isApprovedWebsiteConversion, isVersionedApprovedConversion } from "./websiteIntakeContract.js";
 import { persistApprovedConversion, ConversionConflict } from "./approvedConversion.js";
+import {verifyCommercialCommitment} from "./commercialCommitmentBridge.js";
 import { assertDeliveryAccepted, assertInvoiceApproved, submitDelivery, acceptDelivery, prepareInvoiceDraft, approveInvoiceDraft, moneyMinor, invoiceDraftFingerprint } from "./jobCommercialLifecycle.js";
 import { createTiquetAuthentication } from "./hubAwareAuthentication.js";
 import { invoiceReference, invoiceRecipient, validateInvoice, renderInvoicePdf } from "./invoiceDocuments.js";
@@ -1686,6 +1687,15 @@ app.post("/api/public/intake", intakeLimiter, requireIntakeSecret, async (req, r
     return res.status(403).json({error:"Approved CRM organisation does not match the intake account."});
   const currencySetting=await db.prepare("SELECT currency FROM settings WHERE account_id=?").get(accountId);
   if(currencySetting?.currency!==req.body.currency)return res.status(409).json({error:"CRM and Tiquet currency must match; no implicit conversion."});
+  if(req.body.version===3){
+    const b=req.body;
+    if(!await verifyCommercialCommitment("tiquet",{commitmentId:b.commitmentId,commitmentDigest:b.commitmentDigest,providerOrganizationId:b.organizationId,
+      customerOrganizationId:b.customerOrganizationId,eventId:b.eventId,contractValueMinor:b.contractValueMinor,currency:b.currency,
+      acceptanceReference:b.acceptanceReference,proposalId:b.proposalId,billingEmail:b.billingEmail,scope:b.message}))
+      return res.status(503).json({error:"Durable commercial commitment could not be verified."});
+  }else if(process.env.V79_COMMERCIAL_COMMITMENT_ENABLED==="1"&&req.body.acceptanceReference.startsWith("hub-portal:")){
+    return res.status(409).json({error:"Hub portal conversion requires a durable commitment; reconcile historical receipts separately."});
+  }
   const body = sanitizeObject(req.body || {});
   const {
     name,
@@ -1705,6 +1715,8 @@ app.post("/api/public/intake", intakeLimiter, requireIntakeSecret, async (req, r
     return badRequest(res, "eventId is invalid.");
   }
 
+  if(req.body.version===3&&["commitmentId","commitmentDigest","organizationId","customerOrganizationId","eventId","acceptanceReference","proposalId","billingEmail","message"].some(k=>body[k]!==req.body[k]))
+    return res.status(422).json({error:"Committed fields require exact supported content; reconcile before intake."});
   const id = uuidv4();
   const portalCredential = createPortalCredential();
   const secureToken = portalCredential.token;

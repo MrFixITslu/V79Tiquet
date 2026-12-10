@@ -635,3 +635,9 @@ CREATE TABLE IF NOT EXISTS support_mail_notices (
 );
 CREATE INDEX IF NOT EXISTS support_mail_notices_account_idx
  ON support_mail_notices(account_id,inbox_id,received_at DESC,email_id DESC);
+
+-- Additive v3 provenance, legacy receipt fingerprints remain unchanged.
+ALTER TABLE website_conversion_receipts ADD COLUMN IF NOT EXISTS commitment_id TEXT;
+ALTER TABLE website_conversion_receipts ADD COLUMN IF NOT EXISTS commitment_digest TEXT;
+ALTER TABLE website_conversion_receipts ADD COLUMN IF NOT EXISTS customer_organization_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS website_conversion_commitment_unique ON website_conversion_receipts(commitment_id) WHERE commitment_id IS NOT NULL;

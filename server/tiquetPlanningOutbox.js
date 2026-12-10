@@ -15,7 +15,7 @@ export function planningApprovalPayload(row,job,organizationId) {
     ticketNumber:String(job.id),customerName:String(job.client),
     jobTitle:String(job.title),approvedAt:row.approvedAt,
     approval:'client-quote-approved',
-    ...(row.commercialSnapshot ? {version:2, finance:row.commercialSnapshot} : {})
+    ...(row.commercialSnapshot ? (row.commercialSnapshot.commitment?{version:3,finance:Object.fromEntries(Object.entries(row.commercialSnapshot).filter(([k])=>k!=="commitment")),commitment:row.commercialSnapshot.commitment}:{version:2,finance:row.commercialSnapshot}) : {})
   };
 }
 
@@ -36,11 +36,19 @@ export function snapshotCommercialTerms(job) {
 
 export async function queueTiquetPlanningApproval(tx,{jobId,accountId,approvedAt}) {
   const id=planningEventId(accountId,jobId);
-  const job=(await tx.query('SELECT j.amount,j.depositPolicy,s.currency FROM jobs j LEFT JOIN settings s ON s.account_id=j.account_id WHERE j.id=$1 AND j.account_id=$2 FOR UPDATE OF j',[jobId,accountId])).rows[0];
+  const job=(await tx.query('SELECT j.amount,j.depositPolicy,j.intakeEventId,s.currency FROM jobs j LEFT JOIN settings s ON s.account_id=j.account_id WHERE j.id=$1 AND j.account_id=$2 FOR UPDATE OF j',[jobId,accountId])).rows[0];
   if(!job) throw Object.assign(new Error('Job not found'),{statusCode:404});
   const account=(await tx.query('SELECT hub_organization_id FROM accounts WHERE id=$1 FOR SHARE',[accountId])).rows[0];
   if(!ORG.test(account?.hub_organization_id||'')) throw Object.assign(new Error('Verified Hub organisation required before approval.'),{statusCode:409});
   const finance=snapshotCommercialTerms(job);
+  if(job.intakeEventId){
+    const receipt=(await tx.query('SELECT commitment_id,commitment_digest,customer_organization_id,event_id FROM website_conversion_receipts WHERE account_id=$1 AND job_id=$2 AND event_id=$3',[accountId,jobId,job.intakeEventId])).rows[0];
+    if(receipt?.commitment_id){
+      const pinned=(await tx.query('SELECT amount FROM jobs WHERE account_id=$1 AND id=$2 FOR SHARE',[accountId,jobId])).rows[0];
+      if(!pinned||finance.currency!=="XCD"||!receipt.commitment_digest||!receipt.customer_organization_id)throw Object.assign(Error("Commitment provenance requires reconciliation."),{statusCode:409});
+      finance.commitment={commitmentId:receipt.commitment_id,commitmentDigest:receipt.commitment_digest,customerOrganizationId:receipt.customer_organization_id,eventId:receipt.event_id};
+    }
+  }
   await tx.query(
     'INSERT INTO tiquet_planning_outbox '+
     '(account_id,job_id,event_id,approved_at,status,attempts,commercial_snapshot,hub_organization_id)'+
