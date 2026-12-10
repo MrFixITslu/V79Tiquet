@@ -558,7 +558,17 @@ app.get("/api/platform/launch", async (req, res) => {
       accountId:local.accountId,
       hubOrganizationId:hubSession.organization.id,
     });
-    res.redirect(302, "/");
+    let destination="/";
+    const record=hubSession.recordId;
+    if(checkHubSession && typeof record==="string" && /^[A-Za-z0-9_-]{1,128}$/.test(record)){
+      const actor=await db.prepare("SELECT role,permissions FROM users WHERE id=? AND account_id=?").get(local.userId,local.accountId);
+      if(actor && (actor.role==="Admin" || parsePagePermissions(actor.permissions).includes("jobs"))){
+        const job=await db.prepare("SELECT id FROM jobs WHERE id=? AND account_id=?").get(record,local.accountId);
+        if(job)destination="/?"+new URLSearchParams({tab:"jobs",job:record}).toString();
+      }
+    }
+    res.setHeader("Cache-Control","no-store");res.setHeader("Referrer-Policy","no-referrer");
+    res.redirect(302, destination);
   } catch (error) {
     logger.warn(`[V79 Hub] Tiquet launch denied: ${error?.message || error}`);
     const target = new URL(hubPublicUrl());
