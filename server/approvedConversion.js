@@ -22,7 +22,7 @@ export async function persistApprovedConversion(db, {accountId, body, job, clien
     await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(eventId);
     const receipt=await tx.prepare("SELECT account_id, job_id, client_id, payload_fingerprint, commitment_id, commitment_digest, customer_organization_id FROM website_conversion_receipts WHERE event_id = ?").get(eventId);
     if (receipt) {
-      if (receipt.account_id !== accountId || (fingerprint && receipt.payload_fingerprint!==fingerprint) ||
+      if (receipt.account_id !== accountId || ((fingerprint||receipt.payload_fingerprint) && receipt.payload_fingerprint!==fingerprint) ||
           (receipt.commitment_id&&(body.version!==3||receipt.commitment_id!==body.commitmentId||receipt.commitment_digest!==body.commitmentDigest||receipt.customer_organization_id!==body.customerOrganizationId))) throw new ConversionConflict("Conversion identity is already in use or has changed");
       const linked=await tx.prepare("SELECT j.id, j.clientId FROM jobs j JOIN clients c ON c.id=j.clientId AND c.account_id=j.account_id WHERE j.id=? AND j.account_id=? AND j.intakeEventId=?").get(receipt.job_id,accountId,eventId);
       if (!linked || linked.clientId!==receipt.client_id) throw new ConversionConflict("Recorded conversion requires explicit client reconciliation");

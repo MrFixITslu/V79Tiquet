@@ -111,3 +111,32 @@ test('Malformed success acknowledgement remains pending retry',async()=>{
   assert.equal(result.kind,'retry');
  }
 });
+
+test('CRM planning never falls back to v2 when receipt is missing or commitment incomplete',async()=>{
+ const eventId='v79-crm-123e4567-e89b-42d3-a456-426614174000';
+ for(const receipts of [[],[{event_id:eventId,commitment_digest:'a'.repeat(64),commitment_id:null}]]){
+  const calls=[],tx={query:async(sql)=>{
+   calls.push(sql);
+   if(sql.includes('FROM jobs'))return {rows:[{amount:100,currency:'XCD',intakeEventId:eventId}]};
+   if(sql.includes('FROM accounts'))return {rows:[{hub_organization_id:'org-verified'}]};
+   if(sql.includes('FROM website_conversion_receipts'))return {rows:receipts};
+   throw Error('Unexpected write');
+  }};
+  await assert.rejects(queueTiquetPlanningApproval(tx,{jobId:'j1',accountId:'a1',approvedAt:'fixture'}),{statusCode:409});
+  assert.equal(calls.length,3);assert.ok(calls.every(sql=>sql.startsWith('SELECT')));
+ }
+});
+test('exact committed CRM value is preserved in v3 planning snapshot',async()=>{
+ const commitmentId='123e4567-e89b-42d3-a456-426614174000',eventId='v79-crm-'+commitmentId,commitmentDigest='a'.repeat(64);
+ let inserted;
+ const tx={query:async(sql,params)=>{
+  if(sql.includes('FROM jobs'))return {rows:[{amount:100,currency:'XCD',intakeEventId:eventId}]};
+  if(sql.includes('FROM accounts'))return {rows:[{hub_organization_id:'org-verified'}]};
+  if(sql.includes('FROM website_conversion_receipts'))return {rows:[{commitment_id:commitmentId,commitment_digest:commitmentDigest,customer_organization_id:'org-customer',event_id:eventId,commitment_value_minor:'10000'}]};
+  inserted=JSON.parse(params[4]);return {rows:[]};
+ }};
+ await queueTiquetPlanningApproval(tx,{jobId:'j1',accountId:'a1',approvedAt:'fixture'});
+ const payload=planningApprovalPayload({eventId:'tiquet-plan-fixture',approvedAt:'fixture',commercialSnapshot:inserted},{id:'j1',title:'Project',client:'Synthetic client'},'org-verified');
+ assert.equal(payload.version,3);assert.equal(payload.finance.agreedValueMinor,10000);
+ assert.deepEqual(payload.commitment,{commitmentId,commitmentDigest,customerOrganizationId:'org-customer',eventId});
+});

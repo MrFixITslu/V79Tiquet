@@ -43,6 +43,12 @@ export async function queueTiquetPlanningApproval(tx,{jobId,accountId,approvedAt
   const finance=snapshotCommercialTerms(job);
   if(job.intakeEventId){
     const receipt=(await tx.query('SELECT commitment_id,commitment_digest,customer_organization_id,event_id,commitment_value_minor FROM website_conversion_receipts WHERE account_id=$1 AND job_id=$2 AND event_id=$3',[accountId,jobId,job.intakeEventId])).rows[0];
+    // CRM conversions must retain their durable intake receipt. Legacy public
+    // enquiry or Hub-help references are not CRM conversion identities.
+    if(/^v79-crm-/i.test(job.intakeEventId)&&!receipt)
+      throw Object.assign(Error("CRM conversion receipt missing; reconcile before approving planning."),{statusCode:409});
+    if(receipt&&!receipt.commitment_id&&(receipt.commitment_digest||receipt.customer_organization_id||receipt.commitment_value_minor!=null))
+      throw Object.assign(Error("Incomplete commitment provenance; reconcile before approving planning."),{statusCode:409});
     if(receipt?.commitment_id){
       if(receipt.commitment_value_minor==null||Number(receipt.commitment_value_minor)!==finance.agreedValueMinor||finance.currency!=="XCD"||!receipt.commitment_digest||!receipt.customer_organization_id)throw Object.assign(Error("Commitment provenance requires reconciliation."),{statusCode:409});
       finance.commitment={commitmentId:receipt.commitment_id,commitmentDigest:receipt.commitment_digest,customerOrganizationId:receipt.customer_organization_id,eventId:receipt.event_id};
