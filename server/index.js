@@ -3583,72 +3583,30 @@ app.get("/api/newsletter/sends", authenticateToken, requireAdmin, async (req, re
     });
   }
 });
-app.post("/api/newsletter/broadcast", authenticateToken, requireAdmin, async (req, res) => {
-  const {
-    industryId
-  } = req.body || {};
+// Preview never sends email or exposes the recipient list. Live broadcast
+// remains blocked until a durable delivery/approval contract is accepted.
+app.post("/api/newsletter/preview", authenticateToken, requireAdmin, async (req, res) => {
+  res.setHeader("Cache-Control","no-store");
+  const {industryId}=req.body||{};
+  if(industryId!==null&&industryId!==undefined&&(!isNonEmptyString(industryId)||industryId.length>128))
+    return badRequest(res,"Invalid industry");
   try {
-    const template = await db.prepare("SELECT * FROM email_templates WHERE account_id = ? AND type = 'newsletter'").get(req.accountId);
-    if (!template || !template.subject || !template.body) {
-      return badRequest(res, "Your newsletter template is empty — add content in Settings before broadcasting");
-    }
-    const recipients = industryId ? await db.prepare("SELECT * FROM clients WHERE account_id = ? AND newsletterOptIn = 1 AND email IS NOT NULL AND email != '' AND industryId = ?").all(req.accountId, industryId) : await db.prepare("SELECT * FROM clients WHERE account_id = ? AND newsletterOptIn = 1 AND email IS NOT NULL AND email != ''").all(req.accountId);
-    if (recipients.length === 0) {
-      return badRequest(res, "No opted-in clients match that group");
-    }
-    const settings = await db.prepare("SELECT * FROM settings WHERE account_id = ?").get(req.accountId);
-    const sendId = uuidv4();
-    const sentAt = new Date().toISOString();
-
-    // Respond immediately with the recipient count; the actual sends
-    // happen after the response, sequentially with a short delay between
-    // each — there's no email queue in this app, and awaiting hundreds
-    // of SMTP round-trips inside the HTTP request would time out the
-    // request for no benefit to the admin waiting on it.
-    res.status(202).json({
-      started: true,
-      recipientCount: recipients.length
-    });
-    (async () => {
-      let lastRenderedSubject = template.subject;
-      for (const client of recipients) {
-        const vars = {
-          client_name: client.name || '',
-          company_name: settings?.name || '',
-          company_address: settings?.address || '',
-          company_phone: settings?.phone || '',
-          company_email: settings?.email || '',
-          site_url: settings?.website || COMPANY_WEBSITE_URL
-        };
-        const {
-          subject,
-          html
-        } = renderEmailFromPlainTemplate(template.subject, template.body, vars);
-        lastRenderedSubject = subject;
-        try {
-          await sendTemplated(client.email, subject, html);
-        } catch (e) {
-          console.error(`Newsletter send failed for ${client.email}:`, e.message);
-        }
-        await new Promise(r => setTimeout(r, 250));
-      }
-      try {
-        await db.prepare("INSERT INTO newsletter_sends (id, industryId, subject, contentSnapshot, recipientCount, sentAt, sentBy, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(sendId, industryId || null, lastRenderedSubject, template.body, recipients.length, sentAt, req.user?.email || null, req.accountId);
-        logger.audit('newsletter_broadcast', {
-          accountId: req.accountId,
-          industryId: industryId || null,
-          recipientCount: recipients.length,
-          sentBy: req.user?.email
-        });
-      } catch (e) {
-        console.error('Failed to log newsletter send:', e.message);
-      }
-    })();
-  } catch (error) {
-    res.status(500).json({
-      error: isProduction ? "Internal Server Error" : error.message
-    });
+    if(industryId&&!await db.prepare("SELECT id FROM industries WHERE id = ? AND account_id = ?").get(industryId,req.accountId))
+      return res.status(404).json({error:"Industry not found"});
+    const template=await db.prepare("SELECT subject,body FROM email_templates WHERE account_id = ? AND type = 'newsletter'").get(req.accountId);
+    if(!template||!template.subject||!template.body)return badRequest(res,"Save a newsletter template first");
+    const row=industryId
+      ? await db.prepare("SELECT COUNT(*) AS count FROM clients WHERE account_id = ? AND newsletterOptIn = 1 AND email IS NOT NULL AND email != '' AND industryId = ?").get(req.accountId,industryId)
+      : await db.prepare("SELECT COUNT(*) AS count FROM clients WHERE account_id = ? AND newsletterOptIn = 1 AND email IS NOT NULL AND email != ''").get(req.accountId);
+    return res.json({subject:template.subject,body:template.body,recipientCount:Number(row?.count||0),deliveryEnabled:false,
+      reason:"Broadcast delivery is not enabled for this release. No email has been sent."});
+  }catch(error){
+    return res.status(500).json({error:isProduction?"Internal Server Error":error.message});
   }
+});
+app.post("/api/newsletter/broadcast", authenticateToken, requireAdmin, (_req,res) => {
+  res.setHeader("Cache-Control","no-store");
+  return res.status(503).json({error:"Broadcast delivery is disabled pending verified delivery and approval controls. Use preview.",started:false});
 });
 
 // Private owner/staff review drafts; never send messages or notify customers.
