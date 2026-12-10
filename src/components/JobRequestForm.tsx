@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {useUnsavedDraft} from '../unsavedDraft';
+import {api,getApiScope} from '../api';
 import { Job, Employee, Client } from '../types';
 import { Send, Sparkles, AlertCircle, Building2, Plus } from 'lucide-react';
 
@@ -15,6 +16,21 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
   const [clientId, setClientId] = useState('');
   const [description, setDescription] = useState('');
   const [marketingReference,setMarketingReference]=useState('');
+  const [lookup,setLookup]=useState<{reference:string;message:string}|null>(null);
+  const [checking,setChecking]=useState(false);
+  const referenceValid=(v:string)=>/^cust-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
+  async function checkReference(){
+    const ref=marketingReference.trim().toLowerCase(),scope=getApiScope();
+    if(!referenceValid(ref)){setLookup({reference:ref,message:"Enter the exact cust-UUID."});return;}
+    setChecking(true);setLookup(null);
+    try{
+      const result=await api.get<{reference:string;status:string;jobId?:string}>("/marketing-handoffs/"+encodeURIComponent(ref));
+      if(scope!==getApiScope()||result.reference!==ref)return;
+      setLookup({reference:ref,message:result.status==="not-claimed"?"No manual claim in this workspace. Confirm the source and client before submitting.":result.jobId?"Existing claim: "+result.jobId+". Reconcile before creating another request.":"Lookup could not be verified."});
+    }catch{if(scope===getApiScope())setLookup({reference:ref,message:"Lookup unavailable. Do not assume the enquiry is unclaimed."});}
+    finally{setChecking(false);}
+  }
+
   const [priority, setPriority] = useState<'low' | 'medium' | 'high'>('medium');
   const [amount, setAmount] = useState("");
   const [dueDate, setDueDate] = useState("");
@@ -27,7 +43,8 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
   const clearDirty=useUnsavedDraft(dirty,saving);
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if(inFlight.current)return;
+    if(inFlight.current||checking)return;
+    if(marketingReference.trim()&&!referenceValid(marketingReference.trim())){setSaveError("Enter the exact Marketing enquiry ID (cust-UUID).");return;}
     inFlight.current=true;setSaving(true);setSaveError("");
     const selectedClient = clients.find(c => c.id === clientId);
     
@@ -65,7 +82,7 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
     setTitle("");
     setClientId("");
     setDescription("");
-    setMarketingReference("");
+    setMarketingReference("");setLookup(null);
     setPriority("medium");
     setAmount("");
     setDueDate("");
@@ -143,6 +160,9 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
           <input id="marketing-reference" value={marketingReference} onChange={e=>setMarketingReference(e.target.value)} maxLength={41}
             placeholder="cust-…" className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl"/>
           <p className="text-xs text-slate-600">Use only after checking the same workspace, customer consent and selected client. One manual claim per enquiry. No automatic Marketing verification or customer transfer.</p>
+          <button type="button" disabled={checking||!marketingReference.trim()} onClick={()=>void checkReference()} className="rounded border px-3 py-2 text-xs">Check existing claim</button>
+          {lookup?.reference===marketingReference.trim().toLowerCase()&&<p role="status" className="text-xs text-slate-700 break-words">{lookup.message}</p>}
+
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="space-y-2">
