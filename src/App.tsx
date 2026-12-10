@@ -18,7 +18,7 @@ import { ClientPortal } from "./components/ClientPortal";
 import { CommandPalette } from "./components/CommandPalette";
 import { JobDetailModal } from "./components/JobDetailModal";
 import { Job, Employee, PayrollRecord, AppUser, Client, BusinessSettings, AuthenticatedUser, Business, Industry, PagePermission } from "./types";
-import { api, getToken, setToken } from "./api";
+import { api, getToken, setToken, bindApiScope, getApiScope } from "./api";
 import { useSyncedCollection } from "./useSyncedCollection";
 import { readTiquetTab, readTiquetJobId, tiquetNavigationPath } from "./navigationState.js";
 
@@ -72,6 +72,16 @@ export default function App() {
   const [selectedJobForModal, setSelectedJobForModal] = useState<Job | null>(null);
 
   const authenticated = !!currentUser && !!activeBusiness;
+  useEffect(()=>{
+    const invalidate=()=>{
+      setCurrentUser(null);setActiveBusiness(null);setSelectedJobForModal(null);
+      setIsNewClientModalOpen(false);setIsLogTimeModalOpen(false);setIsCommandPaletteOpen(false);
+      setActiveTab("dashboard");
+    };
+    window.addEventListener("tiquet:session-invalidated",invalidate);
+    return()=>window.removeEventListener("tiquet:session-invalidated",invalidate);
+  },[]);
+
 
   // Keep authorized workspace navigation in the URL so refresh restores the page.
   useEffect(() => {
@@ -112,6 +122,7 @@ export default function App() {
     const restore = async () => {
       try {
         const me = await api.get<{ id: string; name: string; email: string; role: string; account_id: string; permissions?: PagePermission[]; oauth_provider?: string; workspaceName?: string; hubManagedWorkspace?: boolean }>("/auth/me");
+        bindApiScope(me.account_id,me.id);
         const settings = await api.get<any>("/settings");
         setCurrentUser({
           id: me.id,
@@ -196,14 +207,15 @@ export default function App() {
   const [files, setFilesState] = useState<import("./types").FileItem[]>([]);
   const reloadFiles = useCallback(async () => {
     if (!authenticated || !canAccess("files")) return;
+    const scope=getApiScope();
     try {
       const data = await api.get<import("./types").FileItem[]>("/files");
-      setFilesState(data);
+      if(scope===getApiScope())setFilesState(data);
     } catch {
       // non-fatal — file repository will just show empty state
     }
   }, [authenticated, canAccess]);
-  useEffect(() => { reloadFiles(); }, [reloadFiles]);
+  useEffect(() => { setFilesState([]);void reloadFiles(); }, [reloadFiles,activeBusiness?.id,currentUser?.id]);
 
   const [settings, setSettingsState] = useState<BusinessSettings>(DEFAULT_SETTINGS);
   useEffect(() => {
@@ -219,6 +231,7 @@ export default function App() {
   };
 
   const handleAuthComplete = (user: AuthenticatedUser, business: Business) => {
+    bindApiScope(business.id,user.id);
     setCurrentUser(user);
     setActiveBusiness(business);
     setActiveTab("dashboard");
@@ -232,6 +245,8 @@ export default function App() {
     setToken(null);
     setCurrentUser(null);
     setActiveBusiness(null);
+    setSelectedJobForModal(null);setFilesState([]);setEmailNotice(null);
+    setIsNewClientModalOpen(false);setIsLogTimeModalOpen(false);setIsCommandPaletteOpen(false);
     void fetch("/api/auth/logout", {
       method: "POST",
       credentials: "same-origin",

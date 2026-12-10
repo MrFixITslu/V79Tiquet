@@ -83,6 +83,11 @@ export function createTiquetAuthentication({ jwt, jwtSecret, db, checkHubSubscri
             }
           }
         }
+        const expectedAccount=req.headers["x-v79-expected-account"];
+        const expectedUser=req.headers["x-v79-expected-user"];
+        if((expectedAccount!==undefined||expectedUser!==undefined)&&
+          (expectedAccount!==user.account_id||expectedUser!==user.id))
+          return res.status(409).json({error:"Workspace changed; sign in again.",code:"WORKSPACE_CHANGED"});
         req.user = user;
         req.accountId = user.account_id;
         return next();
