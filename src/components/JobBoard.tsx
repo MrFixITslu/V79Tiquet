@@ -1,3 +1,4 @@
+import {api} from "../api";
 import React, { useState, useMemo, useEffect } from "react";
 import { readTiquetJobId, tiquetNavigationPath } from "../navigationState.js";
 import { Job, JobStatus, ActivityLogEntry, COLUMNS, Employee, Client, BusinessSettings } from "../types";
@@ -59,13 +60,10 @@ export function JobBoard({
     );
   };
 
-  const handleSaveNewJob = (jobData: Omit<Job, "id" | "createdAt">) => {
-    const newJob: Job = {
-      ...jobData,
-      id: crypto.randomUUID(),
-      createdAt: new Date().toISOString(),
-    };
-    setJobs([newJob, ...jobs]);
+  const handleSaveNewJob = async (job:Job) => {
+    const result=await api.post<Job>("/jobs",job);
+    if(result?.id!==job.id)throw Error("Job receipt did not match");
+    await reloadJobs();
   };
 
   // Filtered jobs

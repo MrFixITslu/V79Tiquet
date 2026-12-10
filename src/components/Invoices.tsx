@@ -1,3 +1,4 @@
+import {useUnsavedDraft,mayLeaveDrafts} from "../unsavedDraft";
 import React, { useEffect, useMemo, useState } from "react";
 import { Job, Employee, Client, BusinessSettings, PaymentRecord } from "../types";
 import {
@@ -445,6 +446,7 @@ function PaymentAdjustmentModal({job,currency,receipts,onClose,onChanged}:{key?:
  const [requestId,setRequestId]=useState(()=>crypto.randomUUID());
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
+ useUnsavedDraft(Boolean(paymentId||amount||evidence||reason||kind!=='refund'),busy);
  const base='/jobs/'+encodeURIComponent(job.id)+'/payment-adjustments';
  async function load(){try{setData(await api.get(base));}catch(e){setError(e instanceof Error?e.message:'Reconciliation unavailable');}}
  useEffect(()=>{void load()},[job.id]);
@@ -466,7 +468,7 @@ function PaymentAdjustmentModal({job,currency,receipts,onClose,onChanged}:{key?:
  const field='w-full border border-slate-300 rounded-lg p-2 text-sm';
  return <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Payment reconciliation">
   <div className="bg-white rounded-2xl p-5 max-w-xl w-full max-h-[90vh] overflow-y-auto space-y-4">
-   <div className="flex justify-between items-center"><h2 className="font-bold text-slate-900">Payment reconciliation</h2><button type="button" onClick={onClose} disabled={busy} aria-label="Close"><X className="w-5 h-5"/></button></div>
+   <div className="flex justify-between items-center"><h2 className="font-bold text-slate-900">Payment reconciliation</h2><button type="button" onClick={()=>{if(mayLeaveDrafts())onClose();}} disabled={busy} aria-label="Close"><X className="w-5 h-5"/></button></div>
    <p className="text-sm text-slate-600">{job.title}. Record only externally confirmed refunds or approved commercial credit-note evidence. Approval does not send money or email.</p>
    {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
    {data&&<div className="rounded-lg bg-slate-50 p-3 text-sm space-y-1"><p>Net invoice: {formatMoney(data.position.invoiceMinor/100,currency)}</p><p>Net receipts: {formatMoney(data.position.paidMinor/100,currency)}</p><p className="font-semibold">Status: {data.position.status}</p></div>}
@@ -528,8 +530,10 @@ function RecordPaymentModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useUnsavedDraft(Boolean(reference||note||amount!==outstanding.toFixed(2)||method!=="bank_transfer"),submitting);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if(submitting)return;
     setSubmitting(true);
     setError(null);
     try {
@@ -560,7 +564,7 @@ function RecordPaymentModal({
             </h3>
             <p className="text-xs text-slate-500 mt-1">{job.title} · {job.client}</p>
           </div>
-          <button type="button" onClick={onClose} className="p-2 rounded-lg text-slate-400 hover:bg-slate-100">
+          <button type="button" onClick={()=>{if(mayLeaveDrafts())onClose();}} disabled={submitting} className="p-2 rounded-lg text-slate-400 hover:bg-slate-100">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -645,6 +649,7 @@ function RecordPaymentModal({
 type DispatchRecord={fingerprint:string;recipient:string;state:'sending'|'uncertain'|'not_sent'|'sent';started_at:string;finished_at:string|null;dispatch_message_id:string|null;pdf_sha256:string|null;provider_message_id:string|null};
 function InvoiceDispatchModal({job,canReview,onClose,onChanged}:{job:Job;canReview:boolean;onClose:()=>void;onChanged:()=>Promise<void>}){
  const [record,setRecord]=useState<DispatchRecord|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[evidence,setEvidence]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
+ useUnsavedDraft(Boolean(evidence),busy);
  const base='/jobs/'+encodeURIComponent(job.id)+'/invoice-dispatch';
  useEffect(()=>{let current=true;api.get<DispatchRecord|null>(base).then(r=>{if(current)setRecord(r)}).catch(e=>{if(current)setError(e instanceof Error?e.message:'Dispatch unavailable')}).finally(()=>{if(current)setLoading(false)});return()=>{current=false}},[base]);
  const eligible=record?.state==='not_sent'||record?.state==='uncertain'||(record?.state==='sending'&&Date.now()-Date.parse(record.started_at)>=300000);
@@ -659,7 +664,7 @@ function InvoiceDispatchModal({job,canReview,onClose,onChanged}:{job:Job;canRevi
   }catch(e){setError(e instanceof Error?e.message:'Reconciliation failed');}finally{setBusy(false)}
  }
  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label="Invoice dispatch status"><div className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl space-y-4">
-  <div className="flex items-center justify-between"><h2 className="text-lg font-bold">Invoice dispatch</h2><button type="button" aria-label="Close" disabled={busy} onClick={onClose}><X className="w-5 h-5"/></button></div>
+  <div className="flex items-center justify-between"><h2 className="text-lg font-bold">Invoice dispatch</h2><button type="button" aria-label="Close" disabled={busy} onClick={()=>{if(mayLeaveDrafts())onClose();}}><X className="w-5 h-5"/></button></div>
   {loading?<p>Loading dispatch evidence…</p>:record?<div className="space-y-2 text-sm"><p>Status: <strong>{record.state.replace('_',' ')}</strong></p><p>Customer: {record.recipient}</p><p className="break-all">Message ID: {record.dispatch_message_id||'Legacy dispatch — manual support required'}</p><p>Started: {new Date(record.started_at).toLocaleString()}</p><p className="text-amber-800">Do not resend an uncertain invoice. Check provider evidence for this exact message and recipient.</p></div>:!error&&<p className="text-sm">No outstanding dispatch claim.</p>}
   {record&&canReview&&eligible&&record.dispatch_message_id&&<div className="space-y-2"><label className="block text-sm font-medium">Provider evidence reference<input className="mt-1 block w-full rounded border p-2" maxLength={500} value={evidence} onChange={e=>setEvidence(e.target.value)} disabled={busy}/></label><button type="button" onClick={reconcile} disabled={busy||!evidence.trim()} className="rounded bg-indigo-700 px-4 py-2 text-white text-sm disabled:opacity-50">{record.state==='not_sent'?'Release confirmed not-sent claim':'Record verified recipient acceptance'}</button></div>}
   {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}{notice&&<p role="status" className="text-sm text-emerald-700">{notice}</p>}

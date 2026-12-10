@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import {useUnsavedDraft} from '../unsavedDraft';
 import { Job, Employee, Client } from '../types';
 import { Send, Sparkles, AlertCircle, Building2, Plus } from 'lucide-react';
 
 interface JobRequestFormProps {
-  onSave: (job: Omit<Job, 'id' | 'createdAt'>) => void;
+  onSave: (job: Job) => Promise<void>;
   employees: Employee[];
   clients: Client[];
   className?: string;
@@ -19,11 +20,18 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
   const [assignedTo, setAssignedTo] = useState("");
   const [isSubmitted, setIsSubmitted] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const [saving,setSaving]=useState(false),[saveError,setSaveError]=useState("");
+  const inFlight=useRef(false),request=useRef<Job|null>(null);
+  const dirty=Boolean(title||clientId||description||priority!=="medium"||amount||dueDate||assignedTo||request.current);
+  const clearDirty=useUnsavedDraft(dirty,saving);
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(inFlight.current)return;
+    inFlight.current=true;setSaving(true);setSaveError("");
     const selectedClient = clients.find(c => c.id === clientId);
     
-    onSave({
+    const job:Job=request.current||{
+      id:crypto.randomUUID(),createdAt:new Date().toISOString(),
       title,
       client: selectedClient?.company || "Unknown Client",
       clientId: clientId || undefined,
@@ -41,7 +49,15 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
           user: "System",
         },
       ],
-    });
+    };
+    request.current=job;
+    try {
+      await onSave(job);
+      request.current=null;clearDirty();
+    }catch(error){
+      setSaveError("Save not confirmed. Reference "+job.id+". Retry the exact request or reconcile this reference before creating another. "+(error instanceof Error?error.message:""));
+      return;
+    }finally{inFlight.current=false;setSaving(false);}
 
     // Reset form
     setTitle("");
@@ -83,6 +99,8 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
       </div>
       
       <form onSubmit={handleSubmit} className="p-8 space-y-6">
+        {saveError&&<p role="alert" className="text-red-700 break-words">{saveError}</p>}
+        <fieldset disabled={saving||!!request.current} className="space-y-6 min-w-0">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="space-y-2">
             <label className="text-sm font-semibold text-slate-700">Job Title</label>
@@ -200,17 +218,18 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
           />
         </div>
 
+        </fieldset>
         <div className="pt-4 flex items-center justify-between">
           <div className="flex items-center gap-2 text-slate-400 text-xs">
             <AlertCircle className="w-4 h-4" />
             <span>New requests start in the "Incoming Request" stage.</span>
           </div>
           <button
-            type="submit"
+            type="submit" disabled={saving}
             className="flex items-center gap-2 px-8 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-lg shadow-indigo-200 transition-all active:scale-95"
           >
             <Send className="w-4 h-4" />
-            Submit Request
+            {saving?"Saving…":request.current?"Retry exact request":"Submit Request"}
           </button>
         </div>
       </form>

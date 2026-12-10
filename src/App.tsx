@@ -1,3 +1,4 @@
+import {mayLeaveDrafts} from "./unsavedDraft";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Search, Shield, Zap, ChevronDown, UserPlus, Clock, X, Loader2, Menu, Moon, Sun } from "lucide-react";
 import { JobBoard } from "./components/JobBoard";
@@ -284,7 +285,7 @@ export default function App() {
     <div data-theme={theme} className="v79-tiquet-app flex h-[100dvh] min-h-[100dvh] bg-[#07111f] text-slate-100 font-sans overflow-hidden">
       <Sidebar
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={tab=>{if(tab===activeTab||mayLeaveDrafts())setActiveTab(tab);}}
         businessName={activeBusiness!.hubManaged ? activeBusiness!.name : (settings.name || activeBusiness!.name)}
         onSwitchBusiness={handleLogout}
         onLogout={handleLogout}
@@ -448,21 +449,10 @@ export default function App() {
               <JobRequestForm
                 employees={employees}
                 clients={clients}
-                onSave={(jobData) => {
-                  const newJob: Job = {
-                    ...jobData,
-                    id: crypto.randomUUID(),
-                    createdAt: new Date().toISOString(),
-                    activityLog: [
-                      {
-                        id: crypto.randomUUID(),
-                        action: `Job request initiated for ${jobData.client}`,
-                        timestamp: new Date().toISOString(),
-                        user: currentUser!.name,
-                      },
-                    ],
-                  };
-                  setJobs([newJob, ...jobs]);
+                onSave={async(job) => {
+                  const receipt=await api.post<Job>("/jobs",job);
+                  if(receipt?.id!==job.id)throw Error("Job receipt did not match");
+                  await reloadJobs();
                   setActiveTab("jobs");
                 }}
               />
@@ -520,12 +510,12 @@ export default function App() {
         onClose={() => setIsCommandPaletteOpen(false)}
         jobs={jobs}
         clients={clients}
-        onSelectTab={(tab) => setActiveTab(tab)}
+        onSelectTab={(tab) => {if(tab===activeTab||mayLeaveDrafts())setActiveTab(tab);}}
         onSelectJob={(job) => {
           setSelectedJobForModal(job);
         }}
         onSelectClient={() => {
-          setActiveTab("clients");
+          if(mayLeaveDrafts())setActiveTab("clients");
         }}
       />
 
