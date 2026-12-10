@@ -8,6 +8,7 @@ import {mountSupportInbox,supportInboxConfig} from "./supportInboxNotice.mjs";
 import {settlementPosition,paymentPosition,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
 import {startTiquetDashboard} from "./tiquet-dashboard-outbox.mjs";
 import { isApprovedWebsiteConversion, isVersionedApprovedConversion } from "./websiteIntakeContract.js";
+import {manualMarketingReference,claimMarketingHandoff} from "./marketingHandoff.js";
 import { persistApprovedConversion, ConversionConflict } from "./approvedConversion.js";
 import {verifyCommercialCommitment} from "./commercialCommitmentBridge.js";
 import { assertDeliveryAccepted, assertInvoiceApproved, submitDelivery, acceptDelivery, prepareInvoiceDraft, approveInvoiceDraft, moneyMinor, invoiceDraftFingerprint } from "./jobCommercialLifecycle.js";
@@ -1442,6 +1443,15 @@ app.put("/api/notifications/read", authenticateToken, requireAnyPagePermission("
   }
 });
 
+app.get("/api/marketing-handoffs/:reference",authenticateToken,requireAnyPagePermission("jobs","new-request"),async(req,res)=>{
+  res.setHeader("Cache-Control","no-store");
+  try{
+    const reference=manualMarketingReference(req.params.reference);
+    if(!reference)return res.status(400).json({error:"Exact enquiry reference required"});
+    const row=await db.prepare("SELECT h.job_id,h.recorded_at,j.id AS existing_job_id FROM marketing_manual_handoffs h LEFT JOIN jobs j ON j.id=h.job_id AND j.account_id=h.account_id WHERE h.account_id=? AND h.enquiry_reference=?").get(req.accountId,reference);
+    return res.json({reference,status:row?(row.existing_job_id?"manual-unverified":"reconciliation-required"):"not-claimed",...(row?{jobId:row.job_id,recordedAt:row.recorded_at}:{})});
+  }catch(e){return res.status(e.statusCode||503).json({error:e.statusCode?e.message:"Handoff lookup unavailable"});}
+});
 // Create a new job
 app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-request"), async (req, res) => {
   const {
@@ -1465,13 +1475,17 @@ app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-r
     deliverables,
     timerStartedAt,
     stageAssignments,
-    timeLogs
+    timeLogs,
+    marketingEnquiryReference
   } = req.body;
   const id = reqId || uuidv4();
   const portalCredential = createPortalCredential();
   const secureToken = portalCredential.token;
   try {
+    const manualReference=manualMarketingReference(marketingEnquiryReference);
     const requestedStatus = String(status || "request").trim();
+    if(manualReference&&(!clientId||requestedStatus!=="request"))
+      return badRequest(res,"A Marketing handoff must start as a request for an existing workspace client.");
     if (!JOB_STATUSES.has(requestedStatus)) return badRequest(res, "Invalid job status");
     if (requestedStatus === "paid") {
       return res.status(409).json({
@@ -1484,6 +1498,7 @@ app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-r
       const linkedClient = await tx.prepare("SELECT id FROM clients WHERE id = ? AND account_id = ?").get(clientId, req.accountId);
       if (!linkedClient) throw Object.assign(Error("Unknown client"),{statusCode:400});
     }
+    await claimMarketingHandoff(tx,{accountId:req.accountId,reference:manualReference,jobId:id,clientId,userId:req.user.id,now:new Date().toISOString()});
     const insertJob = tx.prepare(`
             INSERT INTO jobs (id, title, client, description, status, createdAt, dueDate, amount, priority, invoiceNotes, assignedTo, clientEmail, clientId, secureToken, secureTokenExpires, depositPaid, account_id, lineItems, deliverables, timerStartedAt, stageAssignments, timeLogs)
             VALUES (@id, @title, @client, @description, @status, @createdAt, @dueDate, @amount, @priority, @invoiceNotes, @assignedTo, @clientEmail, @clientId, @secureToken, @secureTokenExpires, @depositPaid, @account_id, @lineItems, @deliverables, @timerStartedAt, @stageAssignments, @timeLogs)
@@ -1606,7 +1621,7 @@ app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-r
         });
       }
     }
-    res.status(201).json(response);
+    res.status(201).json({...response,...(manualReference?{marketingEnquiryReference:manualReference,marketingHandoffStatus:"manual-unverified"}:{})});
   } catch (error) {
     console.error("POST /api/jobs error:", error);
     res.status(error.statusCode||500).json({

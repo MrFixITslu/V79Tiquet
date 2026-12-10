@@ -466,7 +466,8 @@ export default function App() {
                 clients={clients}
                 onSave={async(job) => {
                   const receipt=await api.post<Job>("/jobs",job);
-                  if(receipt?.id!==job.id)throw Error("Job receipt did not match");
+                  if(receipt?.id!==job.id||(job.marketingEnquiryReference&&
+                    (receipt.marketingEnquiryReference!==job.marketingEnquiryReference||receipt.marketingHandoffStatus!=="manual-unverified")))throw Error("Job receipt did not match");
                   await reloadJobs();
                   setActiveTab("jobs");
                 }}

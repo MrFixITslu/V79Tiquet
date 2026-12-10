@@ -161,6 +161,8 @@ export interface Job {
   invoiceSentAt?: string | null;
   invoiceSentTo?: string | null;
   intakeEventId?: string | null;
+  marketingEnquiryReference?: string;
+  marketingHandoffStatus?: "manual-unverified";
   websiteAckStatus?: "queued" | "sending" | "failed" | "not_sent" | "requires_review" | "sent" | null;
   websiteAckSentAt?: string | null;
   websiteAckAttempts?: number;

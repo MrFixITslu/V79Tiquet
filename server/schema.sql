@@ -642,3 +642,16 @@ ALTER TABLE website_conversion_receipts ADD COLUMN IF NOT EXISTS commitment_dige
 ALTER TABLE website_conversion_receipts ADD COLUMN IF NOT EXISTS commitment_value_minor BIGINT;
 ALTER TABLE website_conversion_receipts ADD COLUMN IF NOT EXISTS customer_organization_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS website_conversion_commitment_unique ON website_conversion_receipts(commitment_id) WHERE commitment_id IS NOT NULL;
+
+-- Staff-declared Marketing reference, not a cross-service verified receipt.
+-- Keep the claim after job deletion to prevent automatic duplicate creation.
+CREATE TABLE IF NOT EXISTS marketing_manual_handoffs (
+ account_id TEXT NOT NULL,
+ enquiry_reference TEXT NOT NULL,
+ job_id TEXT NOT NULL,
+ client_id TEXT NOT NULL,
+ recorded_by TEXT NOT NULL,
+ recorded_at TEXT NOT NULL,
+ PRIMARY KEY (account_id,enquiry_reference),
+ UNIQUE (account_id,job_id)
+);

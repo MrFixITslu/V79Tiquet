@@ -14,6 +14,7 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
   const [title, setTitle] = useState('');
   const [clientId, setClientId] = useState('');
   const [description, setDescription] = useState('');
+  const [marketingReference,setMarketingReference]=useState('');
   const [priority, setPriority] = useState<'low' | 'medium' | 'high'>('medium');
   const [amount, setAmount] = useState("");
   const [dueDate, setDueDate] = useState("");
@@ -22,7 +23,7 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
 
   const [saving,setSaving]=useState(false),[saveError,setSaveError]=useState("");
   const inFlight=useRef(false),request=useRef<Job|null>(null);
-  const dirty=Boolean(title||clientId||description||priority!=="medium"||amount||dueDate||assignedTo||request.current);
+  const dirty=Boolean(title||clientId||description||marketingReference||priority!=="medium"||amount||dueDate||assignedTo||request.current);
   const clearDirty=useUnsavedDraft(dirty,saving);
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -36,6 +37,7 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
       client: selectedClient?.company || "Unknown Client",
       clientId: clientId || undefined,
       description,
+      ...(marketingReference.trim()?{marketingEnquiryReference:marketingReference.trim().toLowerCase()}:{}),
       status: "request",
       priority,
       amount: amount ? parseFloat(amount) : undefined,
@@ -63,6 +65,7 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
     setTitle("");
     setClientId("");
     setDescription("");
+    setMarketingReference("");
     setPriority("medium");
     setAmount("");
     setDueDate("");
@@ -135,6 +138,12 @@ export function JobRequestForm({ onSave, employees, clients, className = "" }: J
           </div>
         </div>
 
+        <div className="space-y-2">
+          <label htmlFor="marketing-reference" className="text-sm font-semibold text-slate-700">Marketing enquiry ID (optional)</label>
+          <input id="marketing-reference" value={marketingReference} onChange={e=>setMarketingReference(e.target.value)} maxLength={41}
+            placeholder="cust-…" className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl"/>
+          <p className="text-xs text-slate-600">Use only after checking the same workspace, customer consent and selected client. One manual claim per enquiry. No automatic Marketing verification or customer transfer.</p>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="space-y-2">
             <label className="text-sm font-semibold text-slate-700">Priority Level</label>
