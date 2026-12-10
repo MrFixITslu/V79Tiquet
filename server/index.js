@@ -2843,17 +2843,24 @@ app.put("/api/employees/:id", authenticateToken, requireAnyPagePermission("payro
   }
   try {
     const timeCardsJson = Array.isArray(req.body.timeCards) ? JSON.stringify(req.body.timeCards) : undefined;
-    const existing = await db.prepare("SELECT * FROM employees WHERE id = ? AND account_id = ?").get(id, req.accountId);
-    if (!existing) return res.status(404).json({
-      error: "Employee not found"
-    });
-    await db.prepare(`
-            UPDATE employees SET name = ?, role = ?, salary = ?, hourlyRate = ?, hoursWorked = ?,
-              workerType = ?, paymentMethod = ?, status = ?, isCheckedIn = ?, lastCheckIn = ?,
+    // Resolve omitted values against the row at UPDATE time, not a stale
+    // pre-read. PostgreSQL serialises concurrent changes to the same row.
+    // Return only the row updated under this verified account scope.
+    const updated = await db.prepare(`
+            UPDATE employees SET name = COALESCE(?, name), role = COALESCE(?, role),
+              salary = COALESCE(?, salary), hourlyRate = COALESCE(?, hourlyRate),
+              hoursWorked = COALESCE(?, hoursWorked), workerType = COALESCE(?, workerType),
+              paymentMethod = COALESCE(?, paymentMethod), status = COALESCE(?, status),
+              isCheckedIn = COALESCE(?, isCheckedIn), lastCheckIn = COALESCE(?, lastCheckIn),
               timeCards = COALESCE(?, timeCards)
             WHERE id = ? AND account_id = ?
-        `).run(name ?? existing.name, role ?? existing.role, salary ?? existing.salary, hourlyRate ?? existing.hourlyRate, hoursWorked ?? existing.hoursWorked, workerType ?? existing.workerType, paymentMethod ?? existing.paymentMethod, status ?? existing.status, isCheckedIn ?? existing.isCheckedIn, lastCheckIn ?? existing.lastCheckIn, timeCardsJson, id, req.accountId);
-    const updated = await db.prepare("SELECT * FROM employees WHERE id = ?").get(id);
+            RETURNING *
+        `).get(name ?? null, role ?? null, salary ?? null, hourlyRate ?? null,
+          hoursWorked ?? null, workerType ?? null, paymentMethod ?? null, status ?? null,
+          isCheckedIn ?? null, lastCheckIn ?? null, timeCardsJson ?? null, id, req.accountId);
+    if (!updated) return res.status(404).json({
+      error: "Employee not found"
+    });
     res.json({
       ...updated,
       timeCards: updated.timeCards ? JSON.parse(updated.timeCards) : []
