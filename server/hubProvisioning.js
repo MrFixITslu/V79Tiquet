@@ -31,7 +31,7 @@ export async function provisionHubIdentity(hubSession) {
 
   const tx = db.transaction(async txDb => {
     let account = await txDb.prepare(
-      "SELECT id, name, hub_organization_id FROM accounts WHERE hub_organization_id = ? LIMIT 1"
+      "SELECT id, name, hub_organization_id FROM accounts WHERE hub_organization_id = ? LIMIT 1 FOR UPDATE"
     ).get(hubOrgId);
 
     if (!account && hubSession.role === "owner") {
@@ -59,15 +59,15 @@ export async function provisionHubIdentity(hubSession) {
         INSERT INTO accounts (id, name, createdAt, status, plan, hub_organization_id)
         VALUES (?, ?, ?, 'active', ?, ?)
       `).run(accountId, organizationName, now, hubSession.plan || "hub", hubOrgId);
-      await txDb.prepare("INSERT INTO settings (id, name, email, account_id) VALUES (?, ?, ?, ?)")
+      await txDb.prepare("INSERT INTO settings (id, name, email, account_id, currency) VALUES (?, ?, ?, ?, 'XCD')")
         .run(uuidv4(), organizationName, email, accountId);
     } else {
       accountId = account.id;
-      await txDb.prepare("UPDATE accounts SET name = ?, status = 'active', plan = ?, hub_organization_id = ? WHERE id = ?")
+      await txDb.prepare("UPDATE accounts SET name = CASE WHEN EXISTS (SELECT 1 FROM hub_org_name_state WHERE account_id = accounts.id) THEN accounts.name ELSE ? END, status = 'active', plan = ?, hub_organization_id = ? WHERE id = ?")
         .run(organizationName, hubSession.plan || "hub", hubOrgId, accountId);
       const settings = await txDb.prepare("SELECT id FROM settings WHERE account_id = ? LIMIT 1").get(accountId);
       if (!settings) {
-        await txDb.prepare("INSERT INTO settings (id, name, email, account_id) VALUES (?, ?, ?, ?)")
+        await txDb.prepare("INSERT INTO settings (id, name, email, account_id, currency) VALUES (?, ?, ?, ?, 'XCD')")
           .run(uuidv4(), organizationName, email, accountId);
       }
     }

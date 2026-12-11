@@ -1,4 +1,17 @@
-import { isApprovedWebsiteConversion } from "./websiteIntakeContract.js";
+import { createScopedJobRelations } from "./scopedJobRelations.mjs";
+import { markNotificationRead } from "./notificationRead.mjs";
+import {existingCustomerPortalPath} from "./customerPortalLink.mjs";
+import { validEmployeeHourlyRatePatch } from "./employeeRateValidation.mjs";
+import { dashboardPaymentSummary } from './dashboardPaymentSummary.js';
+import {dispatchApprovedInvoice,invoiceDispatchStatus,reconcileInvoiceDispatch} from "./invoiceDispatch.js";
+import {mountSupportInbox,supportInboxConfig} from "./supportInboxNotice.mjs";
+import {settlementPosition,paymentPosition,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
+import {startTiquetDashboard} from "./tiquet-dashboard-outbox.mjs";
+import { isApprovedWebsiteConversion, isVersionedApprovedConversion } from "./websiteIntakeContract.js";
+import {manualMarketingReference,claimMarketingHandoff,manualHandoffFingerprint} from "./marketingHandoff.js";
+import { persistApprovedConversion, ConversionConflict } from "./approvedConversion.js";
+import {verifyCommercialCommitment} from "./commercialCommitmentBridge.js";
+import { assertDeliveryAccepted, assertInvoiceApproved, submitDelivery, acceptDelivery, prepareInvoiceDraft, approveInvoiceDraft, moneyMinor, invoiceDraftFingerprint } from "./jobCommercialLifecycle.js";
 import { createTiquetAuthentication } from "./hubAwareAuthentication.js";
 import { invoiceReference, invoiceRecipient, validateInvoice, renderInvoicePdf } from "./invoiceDocuments.js";
 import { normalizeInvoiceCopyEmail, invoiceBccForWorkspace, parseDueDate } from "./billingOptions.js";
@@ -42,6 +55,8 @@ import { registerStripeRoutes } from "./stripe.js";
 import { registerHealthCheck } from "./healthcheck.js";
 import { sendPaidEvent, sendPaymentEvent, generateEventId } from "./gatewayClient.js";
 import {queueTiquetPlanningApproval} from "./tiquetPlanningOutbox.js";
+import {sweepCommercialStages} from "./jobCommercialSync.js";
+import {saveMaterialPlan,queueApprovedMaterialPlan,materialStatus,queueMaterialAction,assertMaterialsResolved,posJobRequest,sweepJobStock,sweepMaterialCosts} from "./jobMaterials.js";
 import {sweepTiquetPlanning} from "./tiquetPlanningSweep.js";
 import {queueTiquetPlanningClosure,sweepTiquetPlanningClosure} from "./tiquetPlanningClosure.js";
 import {proxyPlanningFiles,PlanningFileProxyError} from "./tiquetPlanningFilesProxy.js";
@@ -545,7 +560,17 @@ app.get("/api/platform/launch", async (req, res) => {
       accountId:local.accountId,
       hubOrganizationId:hubSession.organization.id,
     });
-    res.redirect(302, "/");
+    let destination="/";
+    const record=hubSession.recordId;
+    if(checkHubSession && typeof record==="string" && /^[A-Za-z0-9_-]{1,128}$/.test(record)){
+      const actor=await db.prepare("SELECT role,permissions FROM users WHERE id=? AND account_id=?").get(local.userId,local.accountId);
+      if(actor && (actor.role==="Admin" || parsePagePermissions(actor.permissions).includes("jobs"))){
+        const job=await db.prepare("SELECT id FROM jobs WHERE id=? AND account_id=?").get(record,local.accountId);
+        if(job)destination="/?"+new URLSearchParams({tab:"jobs",job:record}).toString();
+      }
+    }
+    res.setHeader("Cache-Control","no-store");res.setHeader("Referrer-Policy","no-referrer");
+    res.redirect(302, destination);
   } catch (error) {
     logger.warn(`[V79 Hub] Tiquet launch denied: ${error?.message || error}`);
     const target = new URL(hubPublicUrl());
@@ -606,6 +631,7 @@ app.use(SENTINEL_PATH, createSentinelIngestRouter({
   db,config:sentinelIngestConfig,authorizeService:sentinelHubServiceChecker,
   authorizeApprover:sentinelNocApproverChecker
 }));
+mountSupportInbox(app,{db,config:supportInboxConfig(process.env),authenticateToken,requireAdmin});
 app.use("/api/platform", platformRoutes);
 
 // FFPRO planning-ready callback: an authenticated and tenant-bound transition.
@@ -952,7 +978,10 @@ app.get("/api/auth/me", authenticateToken, async (req, res) => {
     if (!user) return res.status(404).json({
       error: "User not found"
     });
-    res.json({ ...user, permissions: parsePagePermissions(user.permissions) });
+    const workspace = await db.prepare("SELECT name, hub_organization_id FROM accounts WHERE id = ?").get(req.accountId);
+    if (!workspace) return res.status(404).json({error:"Workspace not found"});
+    res.setHeader("Cache-Control","no-store");
+    res.json({ ...user, permissions: parsePagePermissions(user.permissions), workspaceName: workspace.name, hubManagedWorkspace: Boolean(workspace.hub_organization_id) });
   } catch (error) {
     res.status(500).json({
       error: isProduction ? "Internal Server Error" : error.message
@@ -1025,15 +1054,7 @@ app.post("/api/auth/2fa/disable", authenticateToken, async (req, res) => {
 });
 
 // Helpers for nested relations
-const getJobTags = async jobId => {
-  return (await db.prepare("SELECT tag FROM job_tags WHERE job_id = ?").all(jobId)).map(row => row.tag);
-};
-const getJobActivityLogs = async jobId => {
-  return await db.prepare("SELECT * FROM activity_logs WHERE job_id = ? ORDER BY timestamp ASC").all(jobId);
-};
-const getJobMessages = async jobId => {
-  return await db.prepare("SELECT * FROM job_messages WHERE job_id = ? ORDER BY timestamp ASC").all(jobId);
-};
+const { getJobTags, getJobActivityLogs, getJobMessages } = createScopedJobRelations(db);
 
 const PORTAL_LINK_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const JOB_STATUSES = new Set(["request", "estimation", "in-progress", "review", "invoiced", "completed", "paid", "cancelled"]);
@@ -1067,122 +1088,29 @@ async function getActivePortalJob(token) {
 }
 
 async function recordedPaymentTotal(jobId, accountId) {
-  const row = await db.prepare(
-    "SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE jobId = ? AND account_id = ? AND status = 'recorded'"
-  ).get(jobId, accountId);
-  return Number(row?.total || 0);
+  return (await paymentPosition(db,accountId,jobId)).paidMinor/100;
 }
 
 async function paymentSummary(job) {
-  const paidAmount = await recordedPaymentTotal(job.id, job.account_id);
-  const totalAmount = Math.max(0, Number(job.amount || 0));
-  return {
-    paidAmount,
-    outstandingAmount: Math.max(0, totalAmount - paidAmount),
-    fullyPaid: totalAmount > 0 && paidAmount + 0.005 >= totalAmount
-  };
+  const p=await paymentPosition(db,job.account_id,job.id);
+  return {...p,paidAmount:p.paidMinor/100,outstandingAmount:p.outstandingMinor/100,
+    fullyPaid:p.status==='settled'&&Number(job.amount)>0};
 }
 
 async function recordVerifiedWipayPayment(job, order) {
-  const transactionId = String(order?.providerTransactionId || "").trim().slice(0, 120);
-  const amount = Number(order?.amount);
-  if (!transactionId || !Number.isFinite(amount) || amount <= 0) {
-    const error = new Error("Verified WiPay order is missing payment details.");
-    error.code = "INVALID_VERIFIED_PAYMENT";
-    throw error;
+  const r=await persistVerifiedProviderPayment(db,{accountId:job.account_id,jobId:job.id,order});
+  if(!r.duplicate){
+    await safeQueuePlatformEvent({accountId:job.account_id,type:"payment.recorded",subjectId:r.id,correlationId:r.ffproEventId,occurredAt:order.paidAt,
+      payload:{jobId:job.id,title:job.title,amount:order.amount,currency:order.currency,method:"card_external",reference:order.providerTransactionId,provider:"wipay",billingOrderId:order.id}});
+    triggerFfproPaymentSync(r.id,job.account_id).catch(err=>logger.error("Provider payment sync requires reconciliation",{code:err?.code||"SYNC"}));
   }
-  if (order.providerEnvironment !== "live") {
-    const error = new Error("WiPay sandbox payment verified. Test payments are not posted to the Tiquet cash ledger.");
-    error.code = "SANDBOX_PAYMENT_VERIFIED";
-    error.status = 409;
-    throw error;
+  if(r.position.status==='settled'&&["invoiced","completed"].includes(r.job.status)&&r.job.invoiceSentAt){
+    try{await updateJobStage(job.id,"paid",job.account_id,"WiPay via V79 Billing");}
+    catch(error){logger.warn("Payment recorded; lifecycle requires reconciliation",{jobId:job.id});}
   }
-
-  const existing = await db.prepare(
-    "SELECT * FROM payments WHERE account_id = ? AND jobId = ? AND reference = ? AND status = 'recorded' LIMIT 1"
-  ).get(job.account_id, job.id, transactionId);
-  if (existing) {
-    const refreshedJob = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(job.id, job.account_id);
-    return { payment: existing, job: refreshedJob, summary: await paymentSummary(refreshedJob), alreadyRecorded: true };
-  }
-
-  const jobValue = Math.max(0, Number(job.amount || 0));
-  if (jobValue <= 0) {
-    const error = new Error("Set the invoice amount before recording a gateway payment.");
-    error.code = "JOB_AMOUNT_REQUIRED";
-    error.status = 409;
-    throw error;
-  }
-
-  const alreadyPaid = await recordedPaymentTotal(job.id, job.account_id);
-  const id = uuidv4();
-  const recordedAt = new Date().toISOString();
-  const receivedAt = order.paidAt || recordedAt;
-  const ffproEventId = generateEventId();
-  await db.prepare(`
-    INSERT INTO payments
-      (id, jobId, amount, method, reference, note, receivedAt, recordedAt, recordedBy, status, ffproSyncStatus, ffproEventId, account_id)
-    VALUES (?, ?, ?, 'card_external', ?, ?, ?, ?, 'WiPay via V79 Billing', 'recorded', 'pending', ?, ?)
-  `).run(
-    id,
-    job.id,
-    amount,
-    transactionId,
-    `Verified V79 Billing order ${order.id}`,
-    receivedAt,
-    recordedAt,
-    ffproEventId,
-    job.account_id
-  );
-
-  const totalPaid = alreadyPaid + amount;
-      const terms = depositTerms(job);
-    const depositThreshold = terms.amount;
-  if (depositThreshold > 0 && totalPaid + 0.005 >= depositThreshold && !job.depositPaid) {
-    await db.prepare("UPDATE jobs SET depositPaid = 1 WHERE id = ? AND account_id = ?").run(job.id, job.account_id);
-  }
-
-  const overpayment = Math.max(0, totalPaid - jobValue);
-  await db.prepare(
-    "INSERT INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (?, ?, ?, ?, ?, ?)"
-  ).run(
-    uuidv4(),
-    job.id,
-    `WiPay payment verified: ${amount.toFixed(2)} (${transactionId})${overpayment > 0.005 ? ` — overpayment ${overpayment.toFixed(2)} requires review` : ""}`,
-    recordedAt,
-    "WiPay via V79 Billing",
-    job.account_id
-  );
-
-  await safeQueuePlatformEvent({
-    accountId: job.account_id,
-    type: "payment.recorded",
-    subjectId: id,
-    correlationId: ffproEventId,
-    occurredAt: receivedAt,
-    payload: {
-      jobId: job.id,
-      title: job.title,
-      amount,
-      currency: order.currency,
-      method: "card_external",
-      reference: transactionId,
-      provider: "wipay",
-      billingOrderId: order.id,
-    }
-  });
-
-  if (totalPaid + 0.005 >= jobValue && ["invoiced", "completed"].includes(job.status)) {
-    await updateJobStage(job.id, "paid", job.account_id, "WiPay via V79 Billing");
-  }
-
-  triggerFfproPaymentSync(id, job.account_id).catch(err => {
-    logger.error(`[FFPRO Gateway] Unexpected error syncing WiPay payment ${id}: ${err.message}`);
-  });
-
-  const payment = await db.prepare("SELECT * FROM payments WHERE id = ? AND account_id = ?").get(id, job.account_id);
-  const refreshedJob = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(job.id, job.account_id);
-  return { payment, job: refreshedJob, summary: await paymentSummary(refreshedJob), alreadyRecorded: false, overpayment };
+  const payment=await db.prepare("SELECT * FROM payments WHERE id=? AND account_id=?").get(r.id,job.account_id);
+  const refreshedJob=await db.prepare("SELECT * FROM jobs WHERE id=? AND account_id=?").get(job.id,job.account_id);
+  return {payment,job:refreshedJob,summary:await paymentSummary(refreshedJob),alreadyRecorded:r.duplicate,overpayment:r.position.overpaidMinor/100};
 }
 
 async function safeQueuePlatformEvent(event) {
@@ -1215,18 +1143,30 @@ const createNotification = async ({
  * Advanced Stage Transition Helper
  * Logs current timer, starts new timer, handles auto-assignment and notifications.
  */
-const updateJobStage = async (id, newStatus, accountId, userName = "System") => {
-  const job = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(id, accountId);
+const updateJobStageInTransaction = async (tx, id, newStatus, accountId, userName = "System") => {
+  const job = await tx.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ? FOR UPDATE").get(id, accountId);
   if (!job) return null;
+  if(job.invoiceSendingAt)throw Object.assign(Error("Reconcile the pending invoice dispatch before changing ticket stage."),{statusCode:409});
   if (job.status === "cancelled" && newStatus !== "cancelled") {
     const error = new Error("Use Reopen Ticket to restore a cancelled job.");
     error.statusCode = 409;
     throw error;
   }
 
+  if (["invoiced","completed","paid"].includes(newStatus) && newStatus !== job.status) {
+    await assertDeliveryAccepted(tx,accountId,id);
+    if (newStatus === "paid" && Number(job.amount || 0)>0 && !job.invoiceSentAt) {
+      const error=new Error("Issue the approved invoice before marking it paid.");
+      error.statusCode=409;throw error;
+    }
+  }
+  if(newStatus==="paid"&&job.status!=="paid"){
+    const plan=await tx.prepare("SELECT 1 FROM job_material_plans WHERE account_id=? AND job_id=?").get(accountId,id);
+    if(job.quoteApproved||plan)await assertMaterialsResolved(tx,accountId,id);
+  }
   if (newStatus === "paid" && job.status !== "paid" && Number(job.amount || 0) > 0) {
-    const paidAmount = await recordedPaymentTotal(id, accountId);
-    if (paidAmount + 0.005 < Number(job.amount || 0)) {
+    const position=await paymentPosition(tx,accountId,id);
+    if (position.status!=='settled') {
       const paymentError = new Error("Record the customer payment before marking this job as paid.");
       paymentError.statusCode = 409;
       paymentError.code = "PAYMENT_REQUIRED";
@@ -1234,6 +1174,9 @@ const updateJobStage = async (id, newStatus, accountId, userName = "System") => 
     }
   }
 
+  if (newStatus === "invoiced" && job.status !== "invoiced" && Number(job.amount || 0)>0 && !job.invoiceSentAt) {
+    throw Object.assign(Error("Issue the approved invoice before advancing to Invoiced."),{statusCode:409});
+  }
   if (newStatus === "invoiced" && job.status === "review" &&
       job.depositPolicy === "review_pending") {
     const err = new Error("Choose a 20% deposit or waive it before invoicing.");
@@ -1271,81 +1214,69 @@ const updateJobStage = async (id, newStatus, accountId, userName = "System") => 
   const timerStartedAt = isFinished ? null : now;
 
   // 4. Update DB
-  if (newStatus === "invoiced" && job.status === "review") {
-    // Stage and durable closure event commit atomically, without fake payment.
-    await db.transaction(async (tx) => {
-      const update = await tx.prepare(`
-        UPDATE jobs SET status = ?, timeLogs = ?, timerStartedAt = ?, assignedTo = ?
-        WHERE id = ? AND account_id = ? AND status = ?
-      `).run(newStatus, JSON.stringify(timeLogs), timerStartedAt,
-        assignedTo, id, accountId, "review");
-      if (update.changes !== 1) {
-        const err = new Error("Ticket stage changed; refresh before invoicing.");
-        err.statusCode = 409;
-        throw err;
-      }
-      await queueTiquetPlanningClosure(tx,{
-        jobId:id,accountId,invoicedAt:now
-      });
-    })();
-  } else {
-  await db.prepare(`
-        UPDATE jobs SET 
-            status = ?, 
-            timeLogs = ?, 
-            timerStartedAt = ?, 
-            assignedTo = ?
-        WHERE id = ? AND account_id = ?
-    `).run(newStatus, JSON.stringify(timeLogs), timerStartedAt, assignedTo, id, accountId);
-  }
+  const updated=await tx.prepare(`
+    UPDATE jobs SET status = ?, timeLogs = ?, timerStartedAt = ?, assignedTo = ?
+    WHERE id = ? AND account_id = ? AND status = ? AND invoiceSendingAt IS NULL
+  `).run(newStatus,JSON.stringify(timeLogs),timerStartedAt,assignedTo,id,accountId,job.status);
+  if(updated.changes!==1)throw Object.assign(Error("Ticket or invoice dispatch changed; refresh before changing stage."),{statusCode:409});
+  if(newStatus==="paid" && job.status!=="paid")
+    await queueTiquetPlanningClosure(tx,{jobId:id,accountId,invoicedAt:now});
 
   // FFPRO cash sync is payment-ledger driven. A job status transition must
   // never manufacture revenue on its own.
   const ffproCorrelationId = null;
 
-  await safeQueuePlatformEvent({
+  await queuePlatformEvent({
     accountId,
     type: "job.status_changed",
     subjectId: id,
     correlationId: ffproCorrelationId,
     occurredAt: now,
     payload: { title: job.title, previousStatus: job.status, status: newStatus }
-  });
+  }, tx);
   if (newStatus === 'paid' && job.status !== 'paid') {
-    const settings = await db.prepare("SELECT currency FROM settings WHERE account_id = ?").get(accountId);
-    await safeQueuePlatformEvent({
+    const settings = await tx.prepare("SELECT currency FROM settings WHERE account_id = ?").get(accountId);
+    await queuePlatformEvent({
       accountId,
       type: "job.paid",
       subjectId: id,
       correlationId: ffproCorrelationId,
       occurredAt: now,
-      payload: { title: job.title, amount: Number(job.amount || 0), currency: settings?.currency || "USD" }
-    });
+      payload: { title: job.title, amount: Number(job.amount || 0), currency: settings?.currency ?? null }
+    }, tx);
   }
 
   // 5. Activity Log
-  await db.prepare("INSERT INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (?, ?, ?, ?, ?, ?)").run(uuidv4(), id, `Stage advanced to ${newStatus}${assignedTo !== job.assignedTo ? ` and auto-assigned to ${assignedTo}` : ''}`, now, userName, accountId);
+  await tx.prepare("INSERT INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (?, ?, ?, ?, ?, ?)").run(uuidv4(), id, `Stage advanced to ${newStatus}${assignedTo !== job.assignedTo ? ` and auto-assigned to ${assignedTo}` : ''}`, now, userName, accountId);
 
-  // 6. Notifications
-  if (assignedTo) {
-    const userMatch = await db.prepare("SELECT id FROM users WHERE name = ? AND account_id = ?").get(assignedTo, accountId);
-    if (userMatch) {
-      await createNotification({
-        userId: userMatch.id,
-        title: assignedTo !== job.assignedTo ? "Job Assignment Update" : "Job Status Updated",
-        message: assignedTo !== job.assignedTo ? `You have been auto-assigned to "${job.title}" for stage: ${newStatus}` : `"${job.title}" is now: ${newStatus}`,
-        type: assignedTo !== job.assignedTo ? "assignment" : "status_change",
-        accountId
-      });
-    }
+  // Keep best-effort user notification outside the transaction. The audit,
+  // status and durable event must commit together before any notification.
+  let notification=null;
+  if(assignedTo){
+    const userMatch=await tx.prepare("SELECT id FROM users WHERE name = ? AND account_id = ?").get(assignedTo,accountId);
+    if(userMatch)notification={
+      userId:userMatch.id,
+      title:assignedTo!==job.assignedTo?"Job Assignment Update":"Job Status Updated",
+      message:assignedTo!==job.assignedTo?`You have been auto-assigned to "${job.title}" for stage: ${newStatus}`:`"${job.title}" is now: ${newStatus}`,
+      type:assignedTo!==job.assignedTo?"assignment":"status_change",accountId
+    };
   }
   return {
     ...job,
     status: newStatus,
     timeLogs,
     timerStartedAt,
-    assignedTo
+    assignedTo,
+    notification
   };
+};
+
+const updateJobStage = async (id, newStatus, accountId, userName = "System") => {
+  const result=await db.transaction(tx=>updateJobStageInTransaction(tx,id,newStatus,accountId,userName))();
+  if(!result)return null;
+  const {notification,...job}=result;
+  if(notification)await createNotification(notification);
+  return job;
 };
 
 // Delivers (or re-delivers) a job's paid event to FFPRO2. Always reads the
@@ -1426,6 +1357,19 @@ setInterval(() => {
   }));
 }, 60 * 1000).unref();
 
+const jobStockConfig=()=>({enabled:process.env.V79_TIQ_POS_ENABLED==="1",baseUrl:process.env.V79_TIQ_POS_URL,secret:process.env.V79_TIQ_POS_SECRET,organizationId:process.env.V79_TIQ_POS_ORGANIZATION});
+let stockSweepRunning=false;
+setInterval(async()=>{
+ if(stockSweepRunning)return;
+ stockSweepRunning=true;
+ try{
+  await sweepJobStock({db,...jobStockConfig()});
+  await sweepMaterialCosts({db,baseUrl:process.env.FFPRO_PLANNING_GATEWAY_URL,secret:process.env.FFPRO_PLANNING_GATEWAY_SECRET});
+  await sweepCommercialStages({db,baseUrl:process.env.FFPRO_PLANNING_GATEWAY_URL,secret:process.env.FFPRO_PLANNING_GATEWAY_SECRET});
+ }
+ catch{logger.warn("Job stock sweep unavailable");}finally{stockSweepRunning=false;}
+},60000).unref();
+
 const FFPRO_SWEEP_INTERVAL_MS = 5 * 60 * 1000; // every 5 minutes
 setInterval(async () => {
   try {
@@ -1457,8 +1401,8 @@ app.get("/api/jobs", authenticateToken, requireAnyPagePermission("dashboard", "j
     const jobs = await db.prepare("SELECT * FROM jobs WHERE account_id = ? ORDER BY createdAt DESC").all(req.accountId);
     const populatedJobs = await Promise.all(jobs.map(async job => ({
       ...job,
-      tags: await getJobTags(job.id),
-      activityLog: await getJobActivityLogs(job.id),
+      tags: await getJobTags(job.id, job.account_id),
+      activityLog: await getJobActivityLogs(job.id, job.account_id),
       lineItems: job.lineItems ? JSON.parse(job.lineItems) : [],
       deliverables: job.deliverables ? JSON.parse(job.deliverables) : [],
       timeLogs: job.timeLogs ? JSON.parse(job.timeLogs) : [],
@@ -1488,11 +1432,7 @@ app.put("/api/notifications/read", authenticateToken, requireAnyPagePermission("
     id
   } = req.body;
   try {
-    if (id) {
-      await db.prepare("UPDATE notifications SET isRead = 1 WHERE id = ? AND account_id = ?").run(id, req.accountId);
-    } else {
-      await db.prepare("UPDATE notifications SET isRead = 1 WHERE user_id = ? AND account_id = ?").run(req.user.id, req.accountId);
-    }
+    await markNotificationRead(db, { id, userId: req.user.id, accountId: req.accountId });
     res.json({
       success: true
     });
@@ -1503,6 +1443,15 @@ app.put("/api/notifications/read", authenticateToken, requireAnyPagePermission("
   }
 });
 
+app.get("/api/marketing-handoffs/:reference",authenticateToken,requireAnyPagePermission("jobs","new-request"),async(req,res)=>{
+  res.setHeader("Cache-Control","no-store");
+  try{
+    const reference=manualMarketingReference(req.params.reference);
+    if(!reference)return res.status(400).json({error:"Exact enquiry reference required"});
+    const row=await db.prepare("SELECT h.job_id,h.recorded_at,j.id AS existing_job_id FROM marketing_manual_handoffs h LEFT JOIN jobs j ON j.id=h.job_id AND j.account_id=h.account_id WHERE h.account_id=? AND h.enquiry_reference=?").get(req.accountId,reference);
+    return res.json({reference,status:row?(row.existing_job_id?"manual-unverified":"reconciliation-required"):"not-claimed",...(row?{jobId:row.job_id,recordedAt:row.recorded_at}:{})});
+  }catch(e){return res.status(e.statusCode||503).json({error:e.statusCode?e.message:"Handoff lookup unavailable"});}
+});
 // Create a new job
 app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-request"), async (req, res) => {
   const {
@@ -1526,13 +1475,17 @@ app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-r
     deliverables,
     timerStartedAt,
     stageAssignments,
-    timeLogs
+    timeLogs,
+    marketingEnquiryReference
   } = req.body;
   const id = reqId || uuidv4();
   const portalCredential = createPortalCredential();
   const secureToken = portalCredential.token;
   try {
+    const manualReference=manualMarketingReference(marketingEnquiryReference);
     const requestedStatus = String(status || "request").trim();
+    if(manualReference&&(!clientId||requestedStatus!=="request"))
+      return badRequest(res,"A Marketing handoff must start as a request for an existing workspace client.");
     if (!JOB_STATUSES.has(requestedStatus)) return badRequest(res, "Invalid job status");
     if (requestedStatus === "paid") {
       return res.status(409).json({
@@ -1540,11 +1493,14 @@ app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-r
         code: "PAYMENT_REQUIRED"
       });
     }
+    const response=await db.transaction(async tx=>{
     if (clientId) {
-      const linkedClient = await db.prepare("SELECT id FROM clients WHERE id = ? AND account_id = ?").get(clientId, req.accountId);
-      if (!linkedClient) return badRequest(res, "Unknown client");
+      const linkedClient = await tx.prepare("SELECT id FROM clients WHERE id = ? AND account_id = ?").get(clientId, req.accountId);
+      if (!linkedClient) throw Object.assign(Error("Unknown client"),{statusCode:400});
     }
-    const insertJob = db.prepare(`
+    const claim=await claimMarketingHandoff(tx,{accountId:req.accountId,reference:manualReference,jobId:id,clientId,userId:req.user.id,now:new Date().toISOString(),fingerprint:manualReference?manualHandoffFingerprint({...req.body,marketingEnquiryReference:manualReference}):undefined});
+    if(claim.replay)return {id,marketingEnquiryReference:manualReference,marketingHandoffStatus:"manual-unverified",manualHandoffReplay:true};
+    const insertJob = tx.prepare(`
             INSERT INTO jobs (id, title, client, description, status, createdAt, dueDate, amount, priority, invoiceNotes, assignedTo, clientEmail, clientId, secureToken, secureTokenExpires, depositPaid, account_id, lineItems, deliverables, timerStartedAt, stageAssignments, timeLogs)
             VALUES (@id, @title, @client, @description, @status, @createdAt, @dueDate, @amount, @priority, @invoiceNotes, @assignedTo, @clientEmail, @clientId, @secureToken, @secureTokenExpires, @depositPaid, @account_id, @lineItems, @deliverables, @timerStartedAt, @stageAssignments, @timeLogs)
         `);
@@ -1574,13 +1530,13 @@ app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-r
       timeLogs: timeLogs ? typeof timeLogs === 'string' ? timeLogs : JSON.stringify(timeLogs) : "[]" // Default to empty array
     });
     if (tags && tags.length > 0) {
-      const insertTag = db.prepare('INSERT INTO job_tags (job_id, tag, account_id) VALUES (?, ?, ?)');
+      const insertTag = tx.prepare('INSERT INTO job_tags (job_id, tag, account_id) VALUES (?, ?, ?)');
       for (const tag of tags) {
         await insertTag.run(id, tag, req.accountId);
       }
     }
     if (activityLog && activityLog.length > 0) {
-      const insertActivity = db.prepare('INSERT INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (@id, @job_id, @action, @timestamp, @user, @account_id)');
+      const insertActivity = tx.prepare('INSERT INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (@id, @job_id, @action, @timestamp, @user, @account_id)');
       for (const log of activityLog) {
         await insertActivity.run({
           ...log,
@@ -1595,25 +1551,42 @@ app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-r
     if (client) {
       let linkedClientId = clientId || null;
       if (!linkedClientId) {
-        const existingClient = await db.prepare(
+        const existingClient = await tx.prepare(
           "SELECT id FROM clients WHERE account_id = ? AND (name = ? OR company = ?) LIMIT 1"
         ).get(req.accountId, client, client);
         linkedClientId = existingClient?.id || uuidv4();
         if (existingClient) {
           if (clientEmail) {
-            await db.prepare("UPDATE clients SET email = ? WHERE id = ? AND account_id = ?")
+            await tx.prepare("UPDATE clients SET email = ? WHERE id = ? AND account_id = ?")
               .run(clientEmail, linkedClientId, req.accountId);
           }
         } else {
-          await db.prepare(
+          await tx.prepare(
             "INSERT INTO clients (id, name, email, phone, company, notes, createdAt, account_id) VALUES (?, ?, ?, NULL, NULL, NULL, ?, ?)"
           ).run(linkedClientId, client, clientEmail || null, new Date().toISOString(), req.accountId);
         }
       }
-      await db.prepare("UPDATE jobs SET clientId = ? WHERE id = ? AND account_id = ?")
+      await tx.prepare("UPDATE jobs SET clientId = ? WHERE id = ? AND account_id = ?")
         .run(linkedClientId, id, req.accountId);
     }
 
+    const job=await tx.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(id,req.accountId);
+    await queuePlatformEvent({accountId:req.accountId,type:"job.created",subjectId:id,
+      occurredAt:job.createdAt||new Date().toISOString(),
+      payload:{title:job.title,status:job.status,priority:job.priority}},tx);
+    const relations=createScopedJobRelations(tx);
+    return {
+      ...job,
+      tags: await relations.getJobTags(id, req.accountId),
+      activityLog: await relations.getJobActivityLogs(id, req.accountId),
+      lineItems: job.lineItems ? JSON.parse(job.lineItems) : [],
+      deliverables: job.deliverables ? JSON.parse(job.deliverables) : [],
+      timeLogs: job.timeLogs ? JSON.parse(job.timeLogs) : [],
+      stageAssignments: job.stageAssignments ? JSON.parse(job.stageAssignments) : {}
+    };
+    })();
+
+    if(response.manualHandoffReplay===true)return res.status(200).json(response);
     // --- AUTO-CREATE FILE REPOSITORY FOLDER ---
     try {
       const jobFolder = ensureJobFolder(req.accountId, client || 'unknown', id);
@@ -1650,27 +1623,11 @@ app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-r
         });
       }
     }
-    const newJob = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(id, req.accountId);
-    await safeQueuePlatformEvent({
-      accountId: req.accountId,
-      type: "job.created",
-      subjectId: id,
-      occurredAt: newJob.createdAt || new Date().toISOString(),
-      payload: { title: newJob.title, status: newJob.status, priority: newJob.priority }
-    });
-    res.status(201).json({
-      ...newJob,
-      tags: await getJobTags(id),
-      activityLog: await getJobActivityLogs(id),
-      lineItems: newJob.lineItems ? JSON.parse(newJob.lineItems) : [],
-      deliverables: newJob.deliverables ? JSON.parse(newJob.deliverables) : [],
-      timeLogs: newJob.timeLogs ? JSON.parse(newJob.timeLogs) : [],
-      stageAssignments: newJob.stageAssignments ? JSON.parse(newJob.stageAssignments) : {}
-    });
+    res.status(201).json({...response,...(manualReference?{marketingEnquiryReference:manualReference,marketingHandoffStatus:"manual-unverified"}:{})});
   } catch (error) {
     console.error("POST /api/jobs error:", error);
-    res.status(500).json({
-      error: isProduction ? "Internal Server Error" : error.message
+    res.status(error.statusCode||500).json({
+      error: !error.statusCode && isProduction ? "Internal Server Error" : error.message
     });
   }
 });
@@ -1722,7 +1679,7 @@ const requireIntakeSecret = (req, res, next) => {
 };
 app.post("/api/public/intake", intakeLimiter, requireIntakeSecret, async (req, res) => {
   // Website enquiries stay in CRM. This authenticated integration accepts only approved conversions.
-  if (!isApprovedWebsiteConversion(req.body)) return res.status(422).json({ error: "Approved CRM conversion is required." });
+  if (!isVersionedApprovedConversion(req.body)) return res.status(422).json({ error: "Recorded proposal acceptance and approved CRM conversion are required." });
   const accountId = process.env.INTAKE_ACCOUNT_ID || "default_account";
 
   // Hard safety check: INTAKE_ACCOUNT_ID must be a real, existing account
@@ -1736,12 +1693,25 @@ app.post("/api/public/intake", intakeLimiter, requireIntakeSecret, async (req, r
   // stay that way indefinitely with nobody noticing. Reject loudly
   // instead, so a bad config is caught immediately rather than silently
   // losing every lead forever.
-  const accountExists = await db.prepare("SELECT 1 FROM accounts WHERE id = ?").get(accountId);
+  const accountExists = await db.prepare("SELECT hub_organization_id FROM accounts WHERE id = ?").get(accountId);
   if (!accountExists) {
     logger.error(`[Intake] INTAKE_ACCOUNT_ID ("${accountId}") does not match any real account — rejecting to avoid silently orphaning lead data. If you copied this from the app header, that display is truncated to 8 characters; use the full Workspace ID from Settings → Integrations instead.`);
     return res.status(503).json({
       error: "Gateway is misconfigured. This has been logged for the site administrator."
     });
+  }
+  if(accountExists.hub_organization_id!==req.body.organizationId)
+    return res.status(403).json({error:"Approved CRM organisation does not match the intake account."});
+  const currencySetting=await db.prepare("SELECT currency FROM settings WHERE account_id=?").get(accountId);
+  if(currencySetting?.currency!==req.body.currency)return res.status(409).json({error:"CRM and Tiquet currency must match; no implicit conversion."});
+  if(req.body.version===3){
+    const b=req.body;
+    if(!await verifyCommercialCommitment("tiquet",{commitmentId:b.commitmentId,commitmentDigest:b.commitmentDigest,providerOrganizationId:b.organizationId,
+      customerOrganizationId:b.customerOrganizationId,eventId:b.eventId,contractValueMinor:b.contractValueMinor,currency:b.currency,
+      acceptanceReference:b.acceptanceReference,proposalId:b.proposalId,billingEmail:b.billingEmail,scope:b.message}))
+      return res.status(503).json({error:"Durable commercial commitment could not be verified."});
+  }else if(process.env.V79_COMMERCIAL_COMMITMENT_ENABLED==="1"&&req.body.acceptanceReference.startsWith("hub-portal:")){
+    return res.status(409).json({error:"Hub portal conversion requires a durable commitment; reconcile historical receipts separately."});
   }
   const body = sanitizeObject(req.body || {});
   const {
@@ -1762,36 +1732,8 @@ app.post("/api/public/intake", intakeLimiter, requireIntakeSecret, async (req, r
     return badRequest(res, "eventId is invalid.");
   }
 
-  // Idempotency: a retry of the exact same form submission (same eventId)
-  // must not create a second job. website2026 generates this once per
-  // submission attempt and reuses it on retry.
-  if (eventId) {
-    const existingJob = await db.prepare("SELECT id FROM jobs WHERE intakeEventId = ? AND account_id = ?").get(String(eventId), accountId);
-    if (existingJob) {
-      // Look up the client the same way the create path below does —
-      // by email then phone, NOT by the job's stored client name
-      // string. Name-based lookup here would be wrong in two ways:
-      // it can match the wrong client if two clients share a name,
-      // and it returns nothing at all if staff have since renamed the
-      // client (e.g. fixed a typo), even though a real match exists.
-      let existingClient = null;
-      if (email) {
-        existingClient = await db.prepare("SELECT id FROM clients WHERE LOWER(email) = LOWER(?) AND account_id = ?").get(email, accountId);
-      }
-      if (!existingClient && phone) {
-        existingClient = await db.prepare("SELECT id FROM clients WHERE phone = ? AND account_id = ?").get(phone, accountId);
-      }
-      logger.info(`[Intake] Duplicate eventId ${eventId} — returning existing job ${existingJob.id} without creating another.`);
-      return res.status(200).json({
-        success: true,
-        action: "already_processed",
-        jobId: existingJob.id,
-        clientId: existingClient?.id || null,
-        ticketReference: websiteTicketReference(existingJob.id),
-        acknowledgement: "previously_accepted"
-      });
-    }
-  }
+  if(req.body.version===3&&["commitmentId","commitmentDigest","organizationId","customerOrganizationId","eventId","acceptanceReference","proposalId","billingEmail","message"].some(k=>body[k]!==req.body[k]))
+    return res.status(422).json({error:"Committed fields require exact supported content; reconcile before intake."});
   const id = uuidv4();
   const portalCredential = createPortalCredential();
   const secureToken = portalCredential.token;
@@ -1807,74 +1749,16 @@ app.post("/api/public/intake", intakeLimiter, requireIntakeSecret, async (req, r
   const MAX_NOTES_LENGTH = 20000;
   const trimNotes = notes => notes.length > MAX_NOTES_LENGTH ? notes.slice(notes.length - MAX_NOTES_LENGTH) : notes;
   try {
-    await db.prepare(`
-            INSERT INTO jobs (id, title, client, description, status, createdAt, priority, clientEmail, secureToken, secureTokenExpires, depositPaid, account_id, timerStartedAt, timeLogs, intakeEventId, websiteAckStatus, websiteAckAttempts, websiteAckRetryAt)
-            VALUES (@id, @title, @client, @description, @status, @createdAt, @priority, @clientEmail, @secureToken, @secureTokenExpires, 0, @account_id, @timerStartedAt, '[]', @intakeEventId, 'queued', 0, @websiteAckRetryAt)
-        `).run({
-      id,
-      title,
-      client: name,
-      description,
-      status: "request",
-      createdAt: now,
-      priority: "medium",
-      clientEmail: email,
-      secureToken,
-      secureTokenExpires: portalCredential.expiresAt,
-      account_id: accountId,
-      timerStartedAt: now,
-      websiteAckRetryAt: now,
-      intakeEventId: eventId ? String(eventId) : null
+    const result = await persistApprovedConversion(db, {
+      accountId, body, now,
+      job: { id, title, description, amount: body.contractValueMinor/100, billingEmail: body.billingEmail, secureToken, secureTokenExpires: portalCredential.expiresAt },
+      client: { id: uuidv4(), name, email, phone, company,
+        notes: trimNotes(`Lead Source: Website\nLead Status: Converted\n\n[${now}] Original inquiry:\n${(message || "(no message included)").trim()}`) }
     });
-    const insertTag = db.prepare('INSERT INTO job_tags (job_id, tag, account_id) VALUES (?, ?, ?)');
-    await insertTag.run(id, "Website Lead", accountId);
-    const insertActivity = db.prepare('INSERT INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (@id, @job_id, @action, @timestamp, @user, @account_id)');
-    await insertActivity.run({
-      id: uuidv4(),
-      job_id: id,
-      action: "Job created from website contact form",
-      timestamp: now,
-      user: "Website Intake",
-      account_id: accountId
-    });
-
-    // Client dedup: email first (case-insensitive — the same person
-    // rarely types their email with different casing, but browsers/
-    // autofill sometimes do), then phone as a fallback. Matching by
-    // name (the previous behavior) was fragile — two different people
-    // can share a name, and the same person can spell theirs
-    // differently between submissions.
-    let existingClient = null;
-    if (email) {
-      existingClient = await db.prepare("SELECT id, notes, leadSource FROM clients WHERE LOWER(email) = LOWER(?) AND account_id = ?").get(email, accountId);
-    }
-    if (!existingClient && phone) {
-      existingClient = await db.prepare("SELECT id, notes, leadSource FROM clients WHERE phone = ? AND account_id = ?").get(phone, accountId);
-    }
-    let clientId;
-    let action;
-    if (existingClient) {
-      // Known person submitting another inquiry: preserve the existing
-      // client record (never overwritten wholesale), append this new
-      // inquiry to their notes, and leave leadSource/leadStatus alone
-      // — retroactively relabeling an established client as a fresh
-      // "website lead" would misrepresent how they actually came in,
-      // and clobbering a status staff has since set (e.g. "Converted")
-      // back to anything would lose real work.
-      clientId = existingClient.id;
-      action = "updated";
-      const appended = (message || "").trim() ? `\n\n---\n[${now}] New website inquiry:\n${message.trim()}` : `\n\n---\n[${now}] New website inquiry submitted (no message included).`;
-      const newNotes = trimNotes((existingClient.notes || "") + appended);
-      await db.prepare("UPDATE clients SET email = ?, notes = ? WHERE id = ?").run(email, newNotes, clientId);
-    } else {
-      // New person: create the client, clearly marked as a website
-      // lead using dedicated fields so it's identifiable in Client
-      // Management without reading raw notes text, while the notes
-      // field itself preserves the original inquiry verbatim.
-      clientId = uuidv4();
-      action = "created";
-      const initialNotes = trimNotes(`Lead Source: Website\nLead Status: New\n\n[${now}] Original inquiry:\n${(message || "(no message included)").trim()}`);
-      await db.prepare("INSERT INTO clients (id, name, email, phone, company, notes, createdAt, account_id, leadSource, leadStatus) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(clientId, name, email, phone || null, company, initialNotes, now, accountId, "website", "New");
+    const { action, clientId } = result;
+    if (action === "already_processed") {
+      return res.status(200).json({ success: true, action, eventId, jobId: result.jobId, clientId,
+        ticketReference: websiteTicketReference(result.jobId), acknowledgement: "previously_accepted" });
     }
     try {
       const jobFolder = ensureJobFolder(accountId, name, id);
@@ -1904,6 +1788,7 @@ app.post("/api/public/intake", intakeLimiter, requireIntakeSecret, async (req, r
     res.status(201).json({
       success: true,
       action,
+      eventId,
       jobId: id,
       clientId,
       ticketReference: websiteTicketReference(id),
@@ -1913,6 +1798,7 @@ app.post("/api/public/intake", intakeLimiter, requireIntakeSecret, async (req, r
       logger.error("Ticket receipt send attempt failed", { jobId: id, reason: error.message });
     });
   } catch (error) {
+    if (error instanceof ConversionConflict) return res.status(409).json({ error: error.message });
     console.error("[Intake] Failed to create job:", error);
     res.status(500).json({
       error: isProduction ? "Internal Server Error" : error.message
@@ -1946,37 +1832,42 @@ app.put("/api/jobs/:id", authenticateToken, requireAnyPagePermission("jobs"), as
     timeLogs
   } = req.body;
   try {
-    const existingJob = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(id, req.accountId);
-    if (!existingJob) return res.status(404).json({
-      error: "Job not found"
-    });
+    const {response,notification}=await db.transaction(async tx=>{
+    const existingJob = await tx.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ? FOR UPDATE").get(id, req.accountId);
+    if (!existingJob) throw Object.assign(Error("Job not found"),{statusCode:404});
     if (status !== undefined && !JOB_STATUSES.has(String(status))) {
-      return badRequest(res, "Invalid job status");
+      throw Object.assign(Error("Invalid job status"),{statusCode:400});
     }
     if (status === "cancelled" || (existingJob.status === "cancelled" && status && status !== "cancelled")) {
-      return res.status(409).json({ error: "Use Cancel Ticket or Reopen Ticket to change this status.", code: "CANCELLATION_WORKFLOW_REQUIRED" });
+      throw Object.assign(Error("Use Cancel Ticket or Reopen Ticket to change this status."),{statusCode:409,code:"CANCELLATION_WORKFLOW_REQUIRED"});
     }
     // Due dates use the validated, auditable dedicated endpoint.
     const requestedDate = dueDate ? String(dueDate).slice(0, 10) : null;
     const storedDate = existingJob.dueDate ? String(existingJob.dueDate).slice(0, 10) : null;
     if (dueDate !== undefined && requestedDate !== storedDate) {
-      return res.status(409).json({ error: "Use the ticket Due Date editor to reschedule and record the change." });
+      throw Object.assign(Error("Use the ticket Due Date editor to reschedule and record the change."),{statusCode:409});
+    }
+    if(quoteApproved!==undefined && Boolean(quoteApproved)!==Boolean(existingJob.quoteApproved))
+      throw Object.assign(Error("Use the dedicated quote approval workflow."),{statusCode:409});
+    if(existingJob.invoiceSendingAt)throw Object.assign(Error("An invoice dispatch requires reconciliation before editing this ticket."),{statusCode:409});
+    if(existingJob.quoteApproved){
+      const terms={title,client,description,amount,clientEmail,clientId,lineItems};
+      const changed=Object.entries(terms).some(([k,v])=>v!==undefined&&
+        (k==="lineItems"?JSON.stringify(v||[])!==JSON.stringify(existingJob.lineItems?JSON.parse(existingJob.lineItems):[]):String(v??"")!==String(existingJob[k]??"")));
+      if(changed)throw Object.assign(Error("Accepted quote terms are locked; use a reviewed scope-change process."),{statusCode:409});
     }
     if (existingJob.invoiceSentAt) {
       const lockedFields = { title, client, description, amount, invoiceNotes, clientEmail, clientId };
       const changed = Object.entries(lockedFields).some(([field, value]) =>
         value !== undefined && String(value ?? "") !== String(existingJob[field] ?? "")
       );
-      if (changed) return res.status(409).json({
-        error: "This invoice was already issued. Use a documented adjustment or credit-note process instead of editing its contents.",
-        code: "ISSUED_INVOICE_LOCKED"
-      });
+      if (changed) throw Object.assign(Error("This invoice was already issued. Use a documented adjustment or credit-note process instead of editing its contents."),{statusCode:409,code:"ISSUED_INVOICE_LOCKED"});
     }
     if (clientId !== undefined && clientId !== null) {
-      const linkedClient = await db.prepare("SELECT id FROM clients WHERE id = ? AND account_id = ?").get(clientId, req.accountId);
-      if (!linkedClient) return badRequest(res, "Unknown client");
+      const linkedClient = await tx.prepare("SELECT id FROM clients WHERE id = ? AND account_id = ?").get(clientId, req.accountId);
+      if (!linkedClient) throw Object.assign(Error("Unknown client"),{statusCode:400});
     }
-    const statusChanged = status && existingJob.status !== status;
+    let notification=null;
     let finalStatus = status || existingJob.status;
     let finalAssignedTo = assignedTo !== undefined ? assignedTo : existingJob.assignedTo;
     let finalTimerStartedAt = timerStartedAt !== undefined ? timerStartedAt : existingJob.timerStartedAt;
@@ -1992,22 +1883,27 @@ app.put("/api/jobs/:id", authenticateToken, requireAnyPagePermission("jobs"), as
     // close the lifecycle as Paid in the same transition. Unpaid completed work
     // stays Completed until a payment is recorded from the Invoices screen.
     if (finalStatus === "completed" && Number(existingJob.amount || 0) > 0) {
-      const paidAmount = await recordedPaymentTotal(id, req.accountId);
-      if (paidAmount + 0.005 >= Number(existingJob.amount || 0)) {
+      const position=await paymentPosition(tx,req.accountId,id);
+      if(position.status==='settled'){
         finalStatus = "paid";
       }
     }
 
+    if (finalStatus!==existingJob.status&&["invoiced","completed","paid"].includes(finalStatus)&&
+        amount!==undefined&&Number(amount)!==Number(existingJob.amount||0))
+      throw Object.assign(Error("Save the agreed amount before advancing the billing stage."),{statusCode:409});
+
     // AUTOMATION: If status changed (either manually or via auto-advance)
     if (finalStatus !== existingJob.status) {
-      const result = await updateJobStage(id, finalStatus, req.accountId, req.user?.email || "User");
+      const result = await updateJobStageInTransaction(tx,id,finalStatus,req.accountId,req.user?.email||"User");
       if (result) {
         finalAssignedTo = result.assignedTo;
         finalTimerStartedAt = result.timerStartedAt;
         finalTimeLogs = result.timeLogs;
+        notification=result.notification;
       }
     }
-    const updateJob = db.prepare(`
+    const updateJob = tx.prepare(`
             UPDATE jobs SET 
                 title = @title, client = @client, description = @description, status = @status, 
                 dueDate = @dueDate, amount = @amount, priority = @priority, invoiceNotes = @invoiceNotes, 
@@ -2015,10 +1911,14 @@ app.put("/api/jobs/:id", authenticateToken, requireAnyPagePermission("jobs"), as
                 quoteApproved = COALESCE(@quoteApproved, quoteApproved),
                 lineItems = @lineItems, deliverables = @deliverables, timerStartedAt = @timerStartedAt,
                 stageAssignments = @stageAssignments, timeLogs = @timeLogs
-            WHERE id = @id AND account_id = @account_id
+            WHERE id = @id AND account_id = @account_id AND invoiceSendingAt IS NULL
+              AND invoiceSentAt IS NOT DISTINCT FROM @expected_invoice_sent_at
+              AND quoteApproved IS NOT DISTINCT FROM @expected_quote_approved
         `);
-    await updateJob.run({
+    const updateResult=await updateJob.run({
       id,
+      expected_invoice_sent_at:existingJob.invoiceSentAt??null,
+      expected_quote_approved:existingJob.quoteApproved??null,
       title: title !== undefined ? title : existingJob.title,
       client: client !== undefined ? client : existingJob.client,
       description: description !== undefined ? description : existingJob.description || null,
@@ -2039,15 +1939,16 @@ app.put("/api/jobs/:id", authenticateToken, requireAnyPagePermission("jobs"), as
       stageAssignments: stageAssignments !== undefined ? stageAssignments ? JSON.stringify(stageAssignments) : null : existingJob.stageAssignments || null,
       timeLogs: finalTimeLogs !== undefined ? typeof finalTimeLogs === 'string' ? finalTimeLogs : JSON.stringify(finalTimeLogs) : existingJob.timeLogs || "[]"
     });
+    if(updateResult.changes!==1)throw Object.assign(Error("Invoice or approved quote changed while saving. Refresh before editing."),{statusCode:409});
     if (tags) {
-      await db.prepare('DELETE FROM job_tags WHERE job_id = ? AND account_id = ?').run(id, req.accountId);
-      const insertTag = db.prepare('INSERT INTO job_tags (job_id, tag, account_id) VALUES (?, ?, ?)');
+      await tx.prepare('DELETE FROM job_tags WHERE job_id = ? AND account_id = ?').run(id, req.accountId);
+      const insertTag = tx.prepare('INSERT INTO job_tags (job_id, tag, account_id) VALUES (?, ?, ?)');
       for (const tag of tags) {
         await insertTag.run(id, tag, req.accountId);
       }
     }
     if (activityLog && activityLog.length > 0) {
-      const insertActivity = db.prepare('INSERT OR IGNORE INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (@id, @job_id, @action, @timestamp, @user, @account_id)');
+      const insertActivity = tx.prepare('INSERT OR IGNORE INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (@id, @job_id, @action, @timestamp, @user, @account_id)');
       for (const log of activityLog) {
         await insertActivity.run({
           ...log,
@@ -2056,37 +1957,27 @@ app.put("/api/jobs/:id", authenticateToken, requireAnyPagePermission("jobs"), as
         });
       }
     }
-    const updatedJob = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(id, req.accountId);
+    const updatedJob = await tx.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(id, req.accountId);
 
-        const recipientEmail = clientEmail || existingJob?.clientEmail;
-    const jobTitle = title || existingJob?.title;
-    if (statusChanged && recipientEmail) {
-      let portalToken = updatedJob?.secureToken || existingJob?.secureToken;
-      const portalExpires = updatedJob?.secureTokenExpires || existingJob?.secureTokenExpires;
-      const portalRevoked = updatedJob?.secureTokenRevokedAt || existingJob?.secureTokenRevokedAt;
-      if (!portalToken || portalRevoked || !portalExpires || new Date(portalExpires).getTime() <= Date.now()) {
-        const credential = await rotatePortalCredential(id, req.accountId);
-        portalToken = credential?.token || null;
-      }
-      if (portalToken) {
-        sendStatusUpdate(recipientEmail, jobTitle, finalStatus, portalToken)
-          .then(r => console.log(`📧 Status update email ${r.success ? 'sent' : 'failed'} to ${recipientEmail}`))
-          .catch(e => console.error('Email error:', e));
-      }
-    }
-
+    // Customer status correspondence is handled by explicit authorised
+    // actions; the generic update path must not initiate external email.
     // --- NOTIFICATION ---
     // (Handled by updateJobStage for status/assignment changes)
 
-    res.json({
+    const relations=createScopedJobRelations(tx);
+    const response={
       ...updatedJob,
-      tags: await getJobTags(id),
-      activityLog: await getJobActivityLogs(id),
+      tags: await relations.getJobTags(id, req.accountId),
+      activityLog: await relations.getJobActivityLogs(id, req.accountId),
       lineItems: updatedJob.lineItems ? JSON.parse(updatedJob.lineItems) : [],
       deliverables: updatedJob.deliverables ? JSON.parse(updatedJob.deliverables) : [],
       timeLogs: updatedJob.timeLogs ? JSON.parse(updatedJob.timeLogs) : [],
       stageAssignments: updatedJob.stageAssignments ? JSON.parse(updatedJob.stageAssignments) : {}
-    });
+    };
+    return {response,notification};
+    })();
+    if(notification)await createNotification(notification);
+    res.json(response);
   } catch (error) {
     const statusCode = Number(error?.statusCode || 500);
     res.status(statusCode).json({
@@ -2225,18 +2116,17 @@ app.post("/api/jobs/:id/retry-acknowledgement", authenticateToken, requireAdmin,
     if (!job) return res.status(404).json({ error: "Ticket not found" });
     if (!isWebsiteEvent(job.intakeEventId) || !job.websiteAckStatus)
       return res.status(409).json({ error: "Acknowledgements are only available for new website enquiries." });
-    if (job.websiteAckStatus === "sent")
-      return res.status(409).json({ error: "An acknowledgement was already accepted by the email service." });
-    if (job.websiteAckStatus === "sending" && job.websiteAckLeaseAt &&
-        Date.now() - Date.parse(job.websiteAckLeaseAt) < 5 * 60_000)
-      return res.status(409).json({ error: "The acknowledgement is being sent. Check again shortly." });
-    await db.prepare([
+    if (!["queued", "not_sent"].includes(job.websiteAckStatus))
+      return res.status(409).json({ error: "Acknowledgement is sent, in progress or requires delivery review. Do not resend without confirmed non-delivery." });
+    const reset = await db.prepare([
       "UPDATE jobs SET websiteAckStatus = 'queued', websiteAckAttempts = 0,",
       "websiteAckRetryAt = ?, websiteAckLeaseAt = NULL",
-      "WHERE id = ? AND account_id = ? AND websiteAckStatus <> 'sent'"
+      "WHERE id = ? AND account_id = ? AND websiteAckStatus IN ('queued','not_sent')"
     ].join(" ")).run(new Date().toISOString(), job.id, accountId);
+    if (reset.changes !== 1) return res.status(409).json({ error: "Acknowledgement state changed. Reload before retrying." });
     const attempt = await websiteAckWorker.process(job.id);
-    return res.json({ success: attempt.accepted, acknowledged: attempt.accepted, retryScheduled: !attempt.accepted });
+    return res.json({ success: attempt.accepted, acknowledged: attempt.accepted,
+      retryScheduled: attempt.retryScheduled === true, requiresReview: attempt.requiresReview === true });
   } catch (error) {
     logger.error("Ticket acknowledgement retry failed", { jobId: req.params.id, error: error.message });
     return res.status(503).json({ error: "Could not retry acknowledgement." });
@@ -2280,62 +2170,184 @@ app.post("/api/jobs/:id/cancel", authenticateToken, requireAnyPagePermission("jo
   const reason = String(req.body?.reason || "").trim();
   if (reason.length < 5 || reason.length > 500) return badRequest(res, "Provide a cancellation reason (5-500 characters).");
   try {
-    const job = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(req.params.id, req.accountId);
-    if (!job) return res.status(404).json({ error: "Job not found" });
-    if (job.status === "cancelled") return res.status(409).json({ error: "Ticket already cancelled.", code: "ALREADY_CANCELLED" });
-    if (["invoiced", "completed", "paid"].includes(job.status) || (await recordedPaymentTotal(job.id, req.accountId)) > 0) {
-      return res.status(409).json({ error: "This job has billing or completed work. Review an adjustment or refund before cancellation.", code: "BILLING_REVIEW_REQUIRED" });
-    }
-    await updateJobStage(job.id, "cancelled", req.accountId, req.user.email);
-    const now = new Date().toISOString();
-    await db.prepare("UPDATE jobs SET cancellationReason = ?, cancelledAt = ?, cancelledBy = ?, secureTokenRevokedAt = ? WHERE id = ? AND account_id = ?")
-      .run(reason, now, req.user.email, now, job.id, req.accountId);
-    await db.prepare('INSERT INTO activity_logs (id, job_id, action, timestamp, "user", account_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(uuidv4(), job.id, "Cancellation reason: " + reason, now, req.user.email, req.accountId);
-    logger.audit("job_cancelled", { accountId: req.accountId, jobId: job.id });
-    const updated = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(job.id, req.accountId);
-    res.json({ job: updated, success: true });
-  } catch (error) {
-    const code = error.statusCode || 500;
-    res.status(code).json({ error: code === 500 && isProduction ? "Internal Server Error" : error.message });
+    const {updated,notification}=await db.transaction(async tx=>{
+      const job=await tx.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ? FOR UPDATE").get(req.params.id,req.accountId);
+      if(!job)throw Object.assign(Error("Job not found"),{statusCode:404});
+      if(job.status==="cancelled")throw Object.assign(Error("Ticket already cancelled."),{statusCode:409,code:"ALREADY_CANCELLED"});
+      if(job.invoiceSentAt||["invoiced","completed","paid"].includes(job.status)||(await paymentPosition(tx,req.accountId,job.id)).grossMinor>0)
+        throw Object.assign(Error("This job has billing or completed work. Review an adjustment or refund before cancellation."),{statusCode:409,code:"BILLING_REVIEW_REQUIRED"});
+      const plan=await tx.prepare("SELECT 1 FROM job_material_plans WHERE account_id=? AND job_id=?").get(req.accountId,job.id);
+      if(plan&&job.quoteApproved)await assertMaterialsResolved(tx,req.accountId,job.id);
+      const stage=await updateJobStageInTransaction(tx,job.id,"cancelled",req.accountId,req.user.email);
+      const now=new Date().toISOString();
+      const changed=await tx.prepare("UPDATE jobs SET cancellationReason = ?, cancelledAt = ?, cancelledBy = ?, secureTokenRevokedAt = ? WHERE id = ? AND account_id = ? AND status = 'cancelled'")
+        .run(reason,now,req.user.email,now,job.id,req.accountId);
+      if(changed.changes!==1)throw Object.assign(Error("Ticket changed; refresh before cancellation."),{statusCode:409});
+      await tx.prepare('INSERT INTO activity_logs (id, job_id, action, timestamp, "user", account_id) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(uuidv4(),job.id,"Cancellation reason: "+reason,now,req.user.email,req.accountId);
+      const updated=await tx.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(job.id,req.accountId);
+      return {updated,notification:stage.notification};
+    })();
+    if(notification)await createNotification(notification);
+    logger.audit("job_cancelled",{accountId:req.accountId,jobId:updated.id});
+    res.json({job:updated,success:true});
+  }catch(error){
+    const code=error.statusCode||500;
+    res.status(code).json({error:code===500&&isProduction?"Internal Server Error":error.message,...(error.statusCode&&error.code?{code:error.code}:{})});
   }
 });
 
 app.post("/api/jobs/:id/reopen", authenticateToken, requireAnyPagePermission("jobs"), async (req, res) => {
   try {
-    const job = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(req.params.id, req.accountId);
-    if (!job) return res.status(404).json({ error: "Job not found" });
-    if (job.status !== "cancelled") return res.status(409).json({ error: "Only cancelled jobs can be reopened." });
-    // Reopening preserves the cancellation record, but restarts the ordinary request workflow.
-    await db.prepare("UPDATE jobs SET status = ?, quoteApproved = 0 WHERE id = ? AND account_id = ? AND status = ?")
-      .run("request", job.id, req.accountId, "cancelled");
-    const now = new Date().toISOString();
-    await db.prepare('INSERT INTO activity_logs (id, job_id, action, timestamp, "user", account_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(uuidv4(), job.id, "Cancelled ticket reopened as Request", now, req.user.email, req.accountId);
-    await safeQueuePlatformEvent({ accountId: req.accountId, type: "job.status_changed", subjectId: job.id, occurredAt: now,
-      payload: { title: job.title, previousStatus: "cancelled", status: "request" } });
-    logger.audit("job_reopened", { accountId: req.accountId, jobId: job.id });
-    const updated = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(job.id, req.accountId);
-    res.json({ job: updated, success: true });
-  } catch (error) {
-    res.status(500).json({ error: isProduction ? "Internal Server Error" : error.message });
+    const updated=await db.transaction(async tx=>{
+      const job=await tx.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ? FOR UPDATE").get(req.params.id,req.accountId);
+      if(!job)throw Object.assign(Error("Job not found"),{statusCode:404});
+      if(job.status!=="cancelled")throw Object.assign(Error("Only cancelled jobs can be reopened."),{statusCode:409});
+      if(job.invoiceSendingAt)throw Object.assign(Error("Reconcile the pending invoice dispatch before reopening."),{statusCode:409});
+      // Preserve the cancellation evidence and revoked invitation. Never
+      // silently revive a previously revoked customer credential.
+      const changed=await tx.prepare("UPDATE jobs SET status = ?, quoteApproved = 0 WHERE id = ? AND account_id = ? AND status = ? AND invoiceSendingAt IS NULL")
+        .run("request",job.id,req.accountId,"cancelled");
+      if(changed.changes!==1)throw Object.assign(Error("Ticket changed; refresh before reopening."),{statusCode:409});
+      const now=new Date().toISOString();
+      await tx.prepare('INSERT INTO activity_logs (id, job_id, action, timestamp, "user", account_id) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(uuidv4(),job.id,"Cancelled ticket reopened as Request",now,req.user.email,req.accountId);
+      await queuePlatformEvent({accountId:req.accountId,type:"job.status_changed",subjectId:job.id,occurredAt:now,
+        payload:{title:job.title,previousStatus:"cancelled",status:"request"}},tx);
+      return tx.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(job.id,req.accountId);
+    })();
+    logger.audit("job_reopened",{accountId:req.accountId,jobId:updated.id});
+    res.json({job:updated,success:true});
+  }catch(error){
+    const code=error.statusCode||500;
+    res.status(code).json({error:code===500&&isProduction?"Internal Server Error":error.message,...(error.statusCode&&error.code?{code:error.code}:{})});
   }
 });
 
-async function loadInvoiceContext(id, accountId) {
-  const job = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(id, accountId);
+async function loadInvoiceContext(id, accountId, executor=db) {
+  const job = await executor.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(id, accountId);
   if (!job) return null;
-  const client = job.clientId ? await db.prepare("SELECT * FROM clients WHERE id = ? AND account_id = ?").get(job.clientId, accountId) : null;
-  const settings = await db.prepare("SELECT * FROM settings WHERE account_id = ? LIMIT 1").get(accountId);
-  const paidAmount = await recordedPaymentTotal(job.id, accountId);
+  const client = job.clientId ? await executor.prepare("SELECT * FROM clients WHERE id = ? AND account_id = ?").get(job.clientId, accountId) : null;
+  const settings = await executor.prepare("SELECT * FROM settings WHERE account_id = ? LIMIT 1").get(accountId);
+  const paidAmount=(await paymentPosition(executor,accountId,job.id)).paidMinor/100;
   return { job, client, settings: settings || {}, paidAmount };
 }
 
+async function commercialStatus(db,accountId,jobId){
+  const delivery=await db.prepare("SELECT submission_id,evidence_reference,submitted_at,accepted_at FROM job_delivery_acceptance WHERE account_id=? AND job_id=?").get(accountId,jobId);
+  const invoice=await db.prepare("SELECT fingerprint,approved_at FROM job_invoice_drafts WHERE account_id=? AND job_id=?").get(accountId,jobId);
+  return {delivery:delivery?{submissionId:delivery.submission_id,evidenceReference:delivery.evidence_reference,submittedAt:delivery.submitted_at,acceptedAt:delivery.accepted_at}:null,
+    invoice:invoice?{fingerprint:invoice.fingerprint,approvedAt:invoice.approved_at}:null};
+}
+app.get("/api/jobs/:id/materials",authenticateToken,requireAnyPagePermission("jobs"),async(req,res)=>{
+ try{
+  const j=await db.prepare("SELECT id,status,quoteApproved FROM jobs WHERE id=? AND account_id=?").get(req.params.id,req.accountId);
+  if(!j)return res.status(404).json({error:"Job not found"});
+  const user=await db.prepare("SELECT role FROM users WHERE id=? AND account_id=?").get(req.user?.id,req.accountId);
+  return res.json({...await materialStatus(db,req.accountId,j.id),canManage:user?.role==="Admin",status:j.status,quoteApproved:Boolean(j.quoteApproved)});
+ }catch(error){return workflowErrorResponse(res,error);}
+});
+app.get("/api/job-materials/catalogue",authenticateToken,requireAdmin,async(req,res)=>{
+ try{
+  const cfg=jobStockConfig(),a=await db.prepare("SELECT hub_organization_id FROM accounts WHERE id=?").get(req.accountId);
+  if(!cfg.enabled||!a||a.hub_organization_id!==cfg.organizationId)return res.status(503).json({error:"Job stock connection unavailable"});
+  const r=await posJobRequest({...cfg,payload:{kind:"catalogue"}});
+  if(!r.ok)return res.status(503).json({error:"Stock catalogue unavailable"});
+  const data=await r.json();
+  if(data.organizationId!==cfg.organizationId||!Array.isArray(data.items))throw Error("Invalid catalogue response");
+  return res.json(data);
+ }catch(error){return workflowErrorResponse(res,error);}
+});
+app.get("/api/jobs/:id/material-allocations/:reservation",authenticateToken,requireAdmin,async(req,res)=>{
+ try{
+  const cfg=jobStockConfig(),a=await db.prepare("SELECT hub_organization_id FROM accounts WHERE id=?").get(req.accountId);
+  if(!cfg.enabled||a?.hub_organization_id!==cfg.organizationId)return res.status(503).json({error:"Stock connection unavailable"});
+  const r=await db.prepare("SELECT approval_id FROM job_stock_operations WHERE account_id=? AND job_id=? AND command->>'action'='reserve' AND receipt->>'reservationId'=? AND status='sent'").get(req.accountId,req.params.id,req.params.reservation);
+  if(!r)return res.status(404).json({error:"Job reservation unavailable"});
+  const response=await posJobRequest({...cfg,payload:{kind:"allocations",jobId:req.params.id,reservationId:req.params.reservation,approvalId:r.approval_id}});
+  if(!response.ok)return res.status(409).json({error:"Allocations unavailable"});
+  const data=await response.json();
+  if(data.organizationId!==cfg.organizationId||data.jobId!==req.params.id||data.reservationId!==req.params.reservation)throw Error("Invalid allocation scope");
+  return res.json(data);
+ }catch(e){return workflowErrorResponse(res,e);}
+});
+app.put("/api/jobs/:id/material-plan",authenticateToken,requireAdmin,async(req,res)=>{
+ try{return res.json(await saveMaterialPlan(db,{accountId:req.accountId,jobId:req.params.id,actor:req.user?.id||req.user?.email,lines:req.body?.lines}));}
+ catch(error){return workflowErrorResponse(res,error);}
+});
+app.post("/api/jobs/:id/material-action",authenticateToken,requireAdmin,async(req,res)=>{
+ try{return res.json(await queueMaterialAction(db,{accountId:req.accountId,jobId:req.params.id,actor:req.user?.id||req.user?.email,
+  requestId:req.body?.requestId,action:req.body?.action,reservationId:req.body?.reservationId,qty:req.body?.quantity,allocations:req.body?.allocations}));}
+ catch(error){return workflowErrorResponse(res,error);}
+});
+app.get("/api/jobs/:id/commercial-status",authenticateToken,requireAnyPagePermission("jobs","invoices"),async(req,res)=>{
+  try{
+    const job=await db.prepare("SELECT id FROM jobs WHERE id=? AND account_id=?").get(req.params.id,req.accountId);
+    if(!job)return res.status(404).json({error:"Job not found"});
+    res.setHeader("Cache-Control","no-store");
+    return res.json(await commercialStatus(db,req.accountId,job.id));
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+function workflowErrorResponse(res,error){
+  const status=Number(error?.statusCode||500);
+  return res.status(status).json({error:status===500?"Workflow action failed.":error.message});
+}
+// Retrieve an existing customer invitation only for an authorised administrator
+// of the job's own account. Do not rotate, email or renew the invitation.
+app.get("/api/jobs/:id/customer-portal-link",authenticateToken,requireAnyPagePermission("jobs","invoices"),requireAdmin,async(req,res)=>{
+  res.setHeader("Cache-Control","private, no-store");
+  res.setHeader("Referrer-Policy","no-referrer");
+  try{
+    const job=await db.prepare("SELECT id,status,intakeEventId,secureToken,secureTokenExpires,secureTokenRevokedAt FROM jobs WHERE id=? AND account_id=?").get(req.params.id,req.accountId);
+    if(!job||isHubHelpPortalJob(job))return res.status(404).json({error:"Customer portal unavailable"});
+    const invitation=existingCustomerPortalPath(job);
+    if(!invitation)return res.status(409).json({error:"Customer portal invitation is unavailable, expired or revoked. Contact your administrator."});
+    return res.json(invitation);
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+app.post("/api/jobs/:id/submit-delivery",authenticateToken,requireAnyPagePermission("jobs"),async(req,res)=>{
+  try{return res.json(await submitDelivery(db,{accountId:req.accountId,jobId:req.params.id,
+    actor:req.user?.id||req.user?.email,evidenceReference:req.body?.evidenceReference}));}
+  catch(error){return workflowErrorResponse(res,error);}
+});
+app.post("/api/portal/:token/accept-delivery",portalActionLimiter,async(req,res)=>{
+  try{
+    const job=await getActivePortalJob(req.params.token);
+    if(!job||isHubHelpPortalJob(job))return res.status(404).json({error:"Delivery unavailable"});
+    if(req.body?.accepted!==true)return res.status(422).json({error:"Explicit customer acceptance required"});
+    const result=await acceptDelivery(db,{accountId:job.account_id,jobId:job.id,
+      submissionId:req.body?.submissionId,portalToken:req.params.token});
+    const context=await loadInvoiceContext(job.id,job.account_id);
+    if(context&&Number(context.job.amount)>0){
+      try{await prepareInvoiceDraft(db,context);}catch{logger.warn("Accepted delivery requires invoice draft review",{jobId:job.id});}
+    }
+    return res.json(result);
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+app.post("/api/jobs/:id/invoice-draft",authenticateToken,requireAnyPagePermission("invoices"),async(req,res)=>{
+  try{const context=await loadInvoiceContext(req.params.id,req.accountId);
+    if(!context)return res.status(404).json({error:"Job not found"});
+    return res.json(await prepareInvoiceDraft(db,context));
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+app.post("/api/jobs/:id/approve-invoice",authenticateToken,requireAnyPagePermission("invoices"),async(req,res)=>{
+  try{const context=await loadInvoiceContext(req.params.id,req.accountId);
+    if(!context)return res.status(404).json({error:"Job not found"});
+    return res.json(await approveInvoiceDraft(db,context,{actor:req.user?.id||req.user?.email,fingerprint:req.body?.fingerprint}));
+  }catch(error){return workflowErrorResponse(res,error);}
+});
 app.get("/api/jobs/:id/invoice.pdf", authenticateToken, requireAnyPagePermission("invoices"), async (req, res) => {
   try {
     const context = await loadInvoiceContext(req.params.id, req.accountId);
     if (!context) return res.status(404).json({ error: "Job not found" });
-    const issue = validateInvoice(context.job, null, false);
+    if(req.query.draft){
+      const prepared=await db.prepare("SELECT fingerprint FROM job_invoice_drafts WHERE account_id=? AND job_id=?").get(req.accountId,context.job.id);
+      if(typeof req.query.draft!=="string"||prepared?.fingerprint!==req.query.draft||invoiceDraftFingerprint(context)!==req.query.draft)
+        return res.status(409).json({error:"Draft changed. Prepare a fresh draft for review."});
+      await assertDeliveryAccepted(db,req.accountId,context.job.id);
+    }
+    // A pre-issue draft is for authenticated staff review only.
+    const issue = validateInvoice({...context.job,status:"invoiced"}, null, false);
     if (issue) return res.status(409).json({ error: issue });
     const pdf = await renderInvoicePdf({ ...context, issuedAt: context.job.invoiceIssuedAt || new Date().toISOString() });
     res.setHeader("Content-Type", "application/pdf");
@@ -2349,50 +2361,26 @@ app.get("/api/jobs/:id/invoice.pdf", authenticateToken, requireAnyPagePermission
 });
 
 const invoiceEmailLimiter = rateLimit({ windowMs: 60_000, limit: 5, standardHeaders: "draft-7", legacyHeaders: false });
-app.post("/api/jobs/:id/send-invoice", authenticateToken, requireAnyPagePermission("invoices"), invoiceEmailLimiter, async (req, res) => {
-  let leaseAcquired = false;
-  try {
-    const context = await loadInvoiceContext(req.params.id, req.accountId);
-    if (!context) return res.status(404).json({ error: "Job not found" });
-    const { job, client, settings, paidAmount } = context;
-    const recipient = invoiceRecipient(job, client);
-    const issue = validateInvoice(job, recipient);
-    if (issue) return res.status(409).json({ error: issue });
-    if (job.invoiceSentAt && Date.now() - Date.parse(job.invoiceSentAt) < 60_000) {
-      return res.status(429).json({ error: "This invoice was just sent. Please check the delivery record before resending." });
-    }
-    const now = new Date().toISOString();
-    const leaseCutoff = new Date(Date.now() - 300_000).toISOString();
-    const acquired = await db.prepare("UPDATE jobs SET invoiceSendingAt = ? WHERE id = ? AND account_id = ? AND (invoiceSendingAt IS NULL OR invoiceSendingAt < ?) RETURNING id")
-      .get(now, job.id, req.accountId, leaseCutoff);
-    if (!acquired) return res.status(409).json({ error: "This invoice is already being sent. Check again shortly." });
-    leaseAcquired = true;
-    const issuedAt = job.invoiceIssuedAt || now;
-    const pdf = await renderInvoicePdf({ job, client, settings, issuedAt, paidAmount });
-    const number = invoiceReference(job.id);
-    const amount = new Intl.NumberFormat("en-GB", { style: "currency", currency: settings.currency || "XCD" }).format(Number(job.amount));
-    // Only a workspace's own configured address may receive the private invoice copy.
-    const bcc = invoiceBccForWorkspace(settings, recipient);
-    const result = await sendInvoiceDocument({ to: recipient, bcc, companyName: settings.name || "V79 Tiquet",
-      number, title: job.title, amount, pdf, filename: number + ".pdf" });
-    if (!result.success || result.skipped) {
-      return res.status(503).json({ error: result.skipped ? "Email is not configured. Download the PDF and send it manually." : "Email service did not accept the invoice. Please retry later." });
-    }
-    await db.prepare("UPDATE jobs SET invoiceIssuedAt = COALESCE(invoiceIssuedAt, ?), invoiceSentAt = ?, invoiceSentTo = ? WHERE id = ? AND account_id = ?")
-      .run(issuedAt, now, recipient, job.id, req.accountId);
-    await db.prepare('INSERT INTO activity_logs (id, job_id, action, timestamp, "user", account_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(uuidv4(), job.id, "Invoice " + number + " emailed to " + recipient + (bcc ? " (BCC " + bcc + ")" : ""), now, req.user.email, req.accountId);
-    logger.audit("invoice_emailed", { accountId: req.accountId, jobId: job.id, invoice: number });
-    res.json({ success: true, invoice: number, sentTo: recipient, copyTo: bcc || null, sentAt: now });
-  } catch (error) {
-    logger.error("invoice send failed", { error: error.message });
-    res.status(500).json({ error: "Could not send invoice; verify delivery before retrying." });
-  } finally {
-    if (leaseAcquired) {
-      db.prepare("UPDATE jobs SET invoiceSendingAt = NULL WHERE id = ? AND account_id = ?")
-        .run(req.params.id, req.accountId).catch(error => logger.error("invoice send lease cleanup failed", { error: error.message }));
-    }
-  }
+async function finishInvoiceLifecycle(jobId,accountId,actor){
+ const fresh=await db.prepare("SELECT * FROM jobs WHERE id=? AND account_id=?").get(jobId,accountId);
+ if(fresh?.status==="review")await updateJobStage(jobId,"invoiced",accountId,actor);
+ if((await paymentPosition(db,accountId,jobId)).status==='settled')await updateJobStage(jobId,"paid",accountId,actor);
+}
+app.post("/api/jobs/:id/send-invoice",authenticateToken,requireAnyPagePermission("invoices"),invoiceEmailLimiter,async(req,res)=>{
+ try{return res.json(await dispatchApprovedInvoice({db,accountId:req.accountId,jobId:req.params.id,actor:req.user.id,loadContext:loadInvoiceContext,sendDocument:sendInvoiceDocument,afterIssue:finishInvoiceLifecycle}));}
+ catch(error){return workflowErrorResponse(res,error);}
+});
+app.get("/api/jobs/:id/invoice-dispatch",authenticateToken,requireAnyPagePermission("invoices"),async(req,res)=>{
+ try{res.setHeader("Cache-Control","no-store");return res.json(await invoiceDispatchStatus(db,req.accountId,req.params.id));}
+ catch(error){return workflowErrorResponse(res,error);}
+});
+app.post("/api/jobs/:id/invoice-dispatch/reconcile",authenticateToken,requireAdmin,async(req,res)=>{
+ try{
+  const result=await reconcileInvoiceDispatch(db,{accountId:req.accountId,jobId:req.params.id,actor:req.user.id,fingerprint:req.body?.fingerprint,action:req.body?.action,messageId:req.body?.messageId,evidenceReference:req.body?.evidenceReference});
+  let lifecyclePending=false;
+  if(result.state==='sent')try{await finishInvoiceLifecycle(req.params.id,req.accountId,req.user.id);}catch{lifecyclePending=true;}
+  return res.json({...result,lifecyclePending});
+ }catch(error){return workflowErrorResponse(res,error);}
 });
 
 // Send portal link email
@@ -2510,31 +2498,8 @@ app.get("/api/payments", authenticateToken, requireAnyPagePermission("invoices")
 
 app.get("/api/payments/summary", authenticateToken, requireAnyPagePermission("dashboard", "invoices"), async (req, res) => {
   try {
-    const totals = await db.prepare(`
-      SELECT
-        COALESCE(SUM(CASE WHEN status = 'recorded' THEN amount ELSE 0 END), 0) AS received,
-        COUNT(*) FILTER (WHERE status = 'recorded') AS count
-      FROM payments
-      WHERE account_id = ?
-    `).get(req.accountId);
-
-    const outstanding = await db.prepare(`
-      SELECT COALESCE(SUM(GREATEST(COALESCE(j.amount, 0) - COALESCE(p.paid, 0), 0)), 0) AS total
-      FROM jobs j
-      LEFT JOIN (
-        SELECT jobId, SUM(amount) AS paid
-        FROM payments
-        WHERE account_id = ? AND status = 'recorded'
-        GROUP BY jobId
-      ) p ON p.jobId = j.id
-      WHERE j.account_id = ? AND j.status IN ('invoiced', 'completed')
-    `).get(req.accountId, req.accountId);
-
-    res.json({
-      received: Number(totals?.received || 0),
-      count: Number(totals?.count || 0),
-      outstandingInvoices: Number(outstanding?.total || 0)
-    });
+    res.setHeader("Cache-Control", "no-store");
+    res.json(await dashboardPaymentSummary(db,req.accountId));
   } catch (error) {
     res.status(500).json({ error: isProduction ? "Internal Server Error" : error.message });
   }
@@ -2583,6 +2548,31 @@ app.post("/api/jobs/:id/review-deposit-policy",
   }
 });
 
+app.get("/api/payments/positions",authenticateToken,requireAnyPagePermission("invoices"),async(req,res)=>{
+ try{
+  const rows=(await db.query("SELECT job_id,gross_minor,refund_minor,credit_minor,adjustment_revision,agreed_minor FROM job_payment_positions WHERE account_id=$1",[req.accountId])).rows;
+  res.setHeader("Cache-Control","no-store");
+  return res.json(rows.map(r=>({jobId:r.job_id,...settlementPosition({grossMinor:Number(r.gross_minor),refundMinor:Number(r.refund_minor),creditMinor:Number(r.credit_minor),adjustmentRevision:Number(r.adjustment_revision),agreedValueMinor:Number(r.agreed_minor)})})));
+ }catch(e){return workflowErrorResponse(res,e);}
+});
+app.get("/api/jobs/:id/payment-adjustments",authenticateToken,requireAdmin,async(req,res)=>{
+ try{
+  const position=await paymentPosition(db,req.accountId,req.params.id);
+  const rows=await db.prepare("SELECT id,kind,payment_id,amount_minor,currency,evidence_reference,reason,fingerprint,state,proposed_by,proposed_at,approved_by,approved_at FROM payment_adjustments WHERE account_id=? AND job_id=? ORDER BY proposed_at,id").all(req.accountId,req.params.id);
+  res.setHeader("Cache-Control","no-store");return res.json({position,adjustments:rows});
+ }catch(e){return workflowErrorResponse(res,e);}
+});
+app.post("/api/jobs/:id/payment-adjustments",authenticateToken,requireAdmin,async(req,res)=>{
+ try{
+  const b=req.body||{};
+  return res.status(201).json(await proposePaymentAdjustment(db,{accountId:req.accountId,jobId:req.params.id,actor:req.user.id,requestId:b.requestId,kind:b.kind,paymentId:b.paymentId??null,amountMinor:b.amountMinor,currency:b.currency,evidenceReference:b.evidenceReference,reason:b.reason}));
+ }catch(e){return workflowErrorResponse(res,e);}
+});
+app.post("/api/jobs/:id/payment-adjustments/:adjustmentId/approve",authenticateToken,requireAdmin,async(req,res)=>{
+ try{return res.json(await approvePaymentAdjustment(db,{accountId:req.accountId,jobId:req.params.id,actor:req.user.id,adjustmentId:req.params.adjustmentId,expectedFingerprint:req.body?.fingerprint}));}
+ catch(e){return workflowErrorResponse(res,e);}
+});
+
 app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"), async (req, res) => {
   const body = sanitizeObject(req.body || {});
   const jobId = String(body.jobId || "").trim();
@@ -2597,75 +2587,59 @@ app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"
     return badRequest(res, "A valid job and payment amount are required");
   }
   if (!allowedMethods.has(method)) return badRequest(res, "Invalid payment method");
+  if(method==="bank_transfer"&&!reference)return badRequest(res,"A verified bank transfer reference is required.");
+  try{moneyMinor(amount);}catch{return badRequest(res,"Use an exact amount with no more than two decimal places.");}
   if (Number.isNaN(receivedAt.getTime()) || receivedAt.getTime() > Date.now() + 24 * 60 * 60 * 1000) {
     return badRequest(res, "Invalid payment date");
   }
 
   try {
-    const job = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(jobId, req.accountId);
-    if (!job) return res.status(404).json({ error: "Job not found" });
-    if (job.status === "cancelled") return res.status(409).json({
-      error: "Cannot record a new payment against a cancelled ticket.",
-      code: "CANCELLED_TICKET"
-    });
-
-    const jobValue = Math.max(0, Number(job.amount || 0));
-    if (jobValue <= 0) return res.status(409).json({
-      error: "Set the job or invoice amount before recording a payment.",
-      code: "JOB_AMOUNT_REQUIRED"
-    });
-
-    const alreadyPaid = await recordedPaymentTotal(job.id, req.accountId);
-    const outstanding = Math.max(0, jobValue - alreadyPaid);
-    if (outstanding <= 0.005) {
-      return res.status(409).json({ error: "This job is already fully paid.", code: "ALREADY_PAID" });
+    const result = await db.transaction(async tx=>{
+      const job=await tx.prepare("SELECT * FROM jobs WHERE id=? AND account_id=? FOR UPDATE").get(jobId,req.accountId);
+      const reject=(statusCode,code,message)=>{throw Object.assign(new Error(message),{statusCode,code});};
+      if(!job)reject(404,"JOB_NOT_FOUND","Job not found.");
+      if(job.status==="cancelled")reject(409,"CANCELLED_TICKET","Cannot record payment against a cancelled ticket.");
+      const jobValue=Number(job.amount);
+      if(!Number.isFinite(jobValue)||jobValue<=0)reject(409,"JOB_AMOUNT_REQUIRED","Record the agreed job amount first.");
+      const settings=await tx.prepare("SELECT currency FROM settings WHERE account_id=?").get(req.accountId);
+      if(!["XCD","USD"].includes(settings?.currency))reject(409,"CURRENCY_REQUIRED","Record the actual workspace currency.");
+      if(method==="card_external"&&reference){
+        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['wipay:transaction:'+reference]);
+        const provider=await tx.prepare("SELECT payment_id FROM verified_provider_payment_receipts WHERE provider_transaction_id=?").get(reference);
+        if(provider)reject(409,"PROVIDER_REFERENCE_CONFLICT","Provider receipt already recorded; reconcile before proceeding.");
+      }
+      if(method==="bank_transfer"){
+        // Account-wide lock prevents one bank reference being posted to two jobs.
+        await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(JSON.stringify([req.accountId,"bank_transfer",reference]));
+        const duplicate=await tx.prepare("SELECT id,jobId,amount FROM payments WHERE account_id=? AND method='bank_transfer' AND reference=? AND status='recorded'").get(req.accountId,reference);
+        if(duplicate){
+          if(duplicate.jobId!==job.id||moneyMinor(Number(duplicate.amount))!==moneyMinor(amount))
+            reject(409,"PAYMENT_REFERENCE_CONFLICT","Bank reference already recorded; reconcile before proceeding.");
+          return {job,id:duplicate.id,duplicate:true};
+        }
+      }
+      const position=await paymentPosition(tx,req.accountId,job.id);
+      const alreadyPaidMinor=position.paidMinor;
+      const amountMinor=moneyMinor(amount),valueMinor=position.invoiceMinor;
+      if(position.status==='overpayment')reject(409,"OVERPAYMENT_REVIEW","Reconcile existing overpayment before recording a new manual payment.");
+      if(alreadyPaidMinor>=valueMinor)reject(409,"ALREADY_PAID","Job is already fully paid.");
+      if(amountMinor>valueMinor-alreadyPaidMinor)reject(409,"OVERPAYMENT","Payment exceeds outstanding balance.");
+      const id=uuidv4(),recordedAt=new Date().toISOString(),ffproEventId=generateEventId();
+      await tx.prepare(`INSERT INTO payments (id,jobId,amount,method,reference,note,receivedAt,recordedAt,recordedBy,status,ffproSyncStatus,ffproEventId,account_id,payment_currency)
+        VALUES (?,?,?,?,?,?,?,?,?,'recorded','pending',?,?,?)`).run(id,job.id,amount,method,reference,note,receivedAt.toISOString(),recordedAt,req.user?.email||req.user?.id,ffproEventId,req.accountId,settings.currency);
+      const totalPaid=(alreadyPaidMinor+amountMinor)/100;
+      const terms=depositTerms(job);
+      if(terms.amount>0&&totalPaid+0.005>=terms.amount&&!job.depositPaid)
+        await tx.prepare("UPDATE jobs SET depositPaid=1 WHERE id=? AND account_id=?").run(job.id,req.accountId);
+      await tx.prepare('INSERT INTO activity_logs (id,job_id,action,timestamp,"user",account_id) VALUES (?,?,?,?,?,?)')
+        .run(uuidv4(),job.id,`Payment recorded: ${amount.toFixed(2)} via ${method.replace(/_/g," ")}`,recordedAt,req.user?.email||req.user?.id,req.accountId);
+      return {job,id,ffproEventId,totalPaid,jobValue:valueMinor/100,currency:settings.currency,duplicate:false};
+    })();
+    const {job,id,ffproEventId,totalPaid,jobValue}=result;
+    if(result.duplicate){
+      const payment=await db.prepare("SELECT * FROM payments WHERE id=? AND account_id=?").get(id,req.accountId);
+      return res.json({payment,job,summary:await paymentSummary(job),alreadyRecorded:true});
     }
-    if (amount - outstanding > 0.005) {
-      return res.status(409).json({
-        error: `Payment exceeds the outstanding balance by ${(amount - outstanding).toFixed(2)}.`,
-        code: "OVERPAYMENT"
-      });
-    }
-
-    const id = uuidv4();
-    const recordedAt = new Date().toISOString();
-    const ffproEventId = generateEventId();
-    await db.prepare(`
-      INSERT INTO payments
-        (id, jobId, amount, method, reference, note, receivedAt, recordedAt, recordedBy, status, ffproSyncStatus, ffproEventId, account_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', 'pending', ?, ?)
-    `).run(
-      id,
-      job.id,
-      amount,
-      method,
-      reference,
-      note,
-      receivedAt.toISOString(),
-      recordedAt,
-      req.user?.email || req.user?.id || "Team",
-      ffproEventId,
-      req.accountId
-    );
-
-    const totalPaid = alreadyPaid + amount;
-        const terms = depositTerms(job);
-    const depositThreshold = terms.amount;
-    if (depositThreshold > 0 && totalPaid + 0.005 >= depositThreshold && !job.depositPaid) {
-      await db.prepare("UPDATE jobs SET depositPaid = 1 WHERE id = ? AND account_id = ?")
-        .run(job.id, req.accountId);
-    }
-
-    await db.prepare(
-      "INSERT INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (?, ?, ?, ?, ?, ?)"
-    ).run(
-      uuidv4(),
-      job.id,
-      `Payment recorded: ${amount.toFixed(2)} via ${method.replace(/_/g, " ")}${reference ? ` (${reference})` : ""}`,
-      recordedAt,
-      req.user?.email || "Team",
-      req.accountId
-    );
 
     const settings = await db.prepare("SELECT currency FROM settings WHERE account_id = ?").get(req.accountId);
     await safeQueuePlatformEvent({
@@ -2678,14 +2652,18 @@ app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"
         jobId: job.id,
         title: job.title,
         amount,
-        currency: settings?.currency || "USD",
+        currency: result.currency,
         method,
         reference
       }
     });
 
-    if (totalPaid + 0.005 >= jobValue && ["invoiced", "completed"].includes(job.status)) {
-      await updateJobStage(job.id, "paid", req.accountId, req.user?.email || "Team");
+    // Settlement is retained even when acceptance/issuance is pending.
+    // Never claim delivery merely because money arrived.
+    if(totalPaid+0.005>=jobValue && ["invoiced","completed"].includes(job.status)&&job.invoiceSentAt){
+      try{await assertDeliveryAccepted(db,req.accountId,job.id);
+        await updateJobStage(job.id,"paid",req.accountId,req.user?.email||"Team");
+      }catch(error){logger.warn("Payment recorded; lifecycle requires reconciliation",{jobId:job.id,code:error?.code||"DELIVERY_OR_STAGE_PENDING"});}
     }
 
     triggerFfproPaymentSync(id, req.accountId).catch(err => {
@@ -2700,6 +2678,7 @@ app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"
       summary: await paymentSummary(refreshedJob)
     });
   } catch (error) {
+    if(error?.statusCode)return res.status(error.statusCode).json({error:error.message,code:error.code});
     res.status(500).json({ error: isProduction ? "Internal Server Error" : error.message });
   }
 });
@@ -2858,6 +2837,9 @@ app.post("/api/employees", authenticateToken, requireAnyPagePermission("payroll"
     status
   } = body;
   if (!name || !role || !workerType || !paymentMethod) return badRequest(res, "Missing required employee fields");
+  if (!validEmployeeHourlyRatePatch(hourlyRate)) {
+    return badRequest(res, "Enter a positive hourly rate with up to two decimal places.");
+  }
   try {
     const id = isNonEmptyString(req.body.id) && isValidUUID(req.body.id) ? req.body.id : uuidv4();
     await db.prepare(`
@@ -2895,19 +2877,29 @@ app.put("/api/employees/:id", authenticateToken, requireAnyPagePermission("payro
     isCheckedIn,
     lastCheckIn
   } = body;
+  if (!validEmployeeHourlyRatePatch(hourlyRate)) {
+    return badRequest(res, "Enter a positive hourly rate with up to two decimal places.");
+  }
   try {
     const timeCardsJson = Array.isArray(req.body.timeCards) ? JSON.stringify(req.body.timeCards) : undefined;
-    const existing = await db.prepare("SELECT * FROM employees WHERE id = ? AND account_id = ?").get(id, req.accountId);
-    if (!existing) return res.status(404).json({
-      error: "Employee not found"
-    });
-    await db.prepare(`
-            UPDATE employees SET name = ?, role = ?, salary = ?, hourlyRate = ?, hoursWorked = ?,
-              workerType = ?, paymentMethod = ?, status = ?, isCheckedIn = ?, lastCheckIn = ?,
+    // Resolve omitted values against the row at UPDATE time, not a stale
+    // pre-read. PostgreSQL serialises concurrent changes to the same row.
+    // Return only the row updated under this verified account scope.
+    const updated = await db.prepare(`
+            UPDATE employees SET name = COALESCE(?, name), role = COALESCE(?, role),
+              salary = COALESCE(?, salary), hourlyRate = COALESCE(?, hourlyRate),
+              hoursWorked = COALESCE(?, hoursWorked), workerType = COALESCE(?, workerType),
+              paymentMethod = COALESCE(?, paymentMethod), status = COALESCE(?, status),
+              isCheckedIn = COALESCE(?, isCheckedIn), lastCheckIn = COALESCE(?, lastCheckIn),
               timeCards = COALESCE(?, timeCards)
             WHERE id = ? AND account_id = ?
-        `).run(name ?? existing.name, role ?? existing.role, salary ?? existing.salary, hourlyRate ?? existing.hourlyRate, hoursWorked ?? existing.hoursWorked, workerType ?? existing.workerType, paymentMethod ?? existing.paymentMethod, status ?? existing.status, isCheckedIn ?? existing.isCheckedIn, lastCheckIn ?? existing.lastCheckIn, timeCardsJson, id, req.accountId);
-    const updated = await db.prepare("SELECT * FROM employees WHERE id = ?").get(id);
+            RETURNING *
+        `).get(name ?? null, role ?? null, salary ?? null, hourlyRate ?? null,
+          hoursWorked ?? null, workerType ?? null, paymentMethod ?? null, status ?? null,
+          isCheckedIn ?? null, lastCheckIn ?? null, timeCardsJson ?? null, id, req.accountId);
+    if (!updated) return res.status(404).json({
+      error: "Employee not found"
+    });
     res.json({
       ...updated,
       timeCards: updated.timeCards ? JSON.parse(updated.timeCards) : []
@@ -3620,72 +3612,30 @@ app.get("/api/newsletter/sends", authenticateToken, requireAdmin, async (req, re
     });
   }
 });
-app.post("/api/newsletter/broadcast", authenticateToken, requireAdmin, async (req, res) => {
-  const {
-    industryId
-  } = req.body || {};
+// Preview never sends email or exposes the recipient list. Live broadcast
+// remains blocked until a durable delivery/approval contract is accepted.
+app.post("/api/newsletter/preview", authenticateToken, requireAdmin, async (req, res) => {
+  res.setHeader("Cache-Control","no-store");
+  const {industryId}=req.body||{};
+  if(industryId!==null&&industryId!==undefined&&(!isNonEmptyString(industryId)||industryId.length>128))
+    return badRequest(res,"Invalid industry");
   try {
-    const template = await db.prepare("SELECT * FROM email_templates WHERE account_id = ? AND type = 'newsletter'").get(req.accountId);
-    if (!template || !template.subject || !template.body) {
-      return badRequest(res, "Your newsletter template is empty — add content in Settings before broadcasting");
-    }
-    const recipients = industryId ? await db.prepare("SELECT * FROM clients WHERE account_id = ? AND newsletterOptIn = 1 AND email IS NOT NULL AND email != '' AND industryId = ?").all(req.accountId, industryId) : await db.prepare("SELECT * FROM clients WHERE account_id = ? AND newsletterOptIn = 1 AND email IS NOT NULL AND email != ''").all(req.accountId);
-    if (recipients.length === 0) {
-      return badRequest(res, "No opted-in clients match that group");
-    }
-    const settings = await db.prepare("SELECT * FROM settings WHERE account_id = ?").get(req.accountId);
-    const sendId = uuidv4();
-    const sentAt = new Date().toISOString();
-
-    // Respond immediately with the recipient count; the actual sends
-    // happen after the response, sequentially with a short delay between
-    // each — there's no email queue in this app, and awaiting hundreds
-    // of SMTP round-trips inside the HTTP request would time out the
-    // request for no benefit to the admin waiting on it.
-    res.status(202).json({
-      started: true,
-      recipientCount: recipients.length
-    });
-    (async () => {
-      let lastRenderedSubject = template.subject;
-      for (const client of recipients) {
-        const vars = {
-          client_name: client.name || '',
-          company_name: settings?.name || '',
-          company_address: settings?.address || '',
-          company_phone: settings?.phone || '',
-          company_email: settings?.email || '',
-          site_url: settings?.website || COMPANY_WEBSITE_URL
-        };
-        const {
-          subject,
-          html
-        } = renderEmailFromPlainTemplate(template.subject, template.body, vars);
-        lastRenderedSubject = subject;
-        try {
-          await sendTemplated(client.email, subject, html);
-        } catch (e) {
-          console.error(`Newsletter send failed for ${client.email}:`, e.message);
-        }
-        await new Promise(r => setTimeout(r, 250));
-      }
-      try {
-        await db.prepare("INSERT INTO newsletter_sends (id, industryId, subject, contentSnapshot, recipientCount, sentAt, sentBy, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(sendId, industryId || null, lastRenderedSubject, template.body, recipients.length, sentAt, req.user?.email || null, req.accountId);
-        logger.audit('newsletter_broadcast', {
-          accountId: req.accountId,
-          industryId: industryId || null,
-          recipientCount: recipients.length,
-          sentBy: req.user?.email
-        });
-      } catch (e) {
-        console.error('Failed to log newsletter send:', e.message);
-      }
-    })();
-  } catch (error) {
-    res.status(500).json({
-      error: isProduction ? "Internal Server Error" : error.message
-    });
+    if(industryId&&!await db.prepare("SELECT id FROM industries WHERE id = ? AND account_id = ?").get(industryId,req.accountId))
+      return res.status(404).json({error:"Industry not found"});
+    const template=await db.prepare("SELECT subject,body FROM email_templates WHERE account_id = ? AND type = 'newsletter'").get(req.accountId);
+    if(!template||!template.subject||!template.body)return badRequest(res,"Save a newsletter template first");
+    const row=industryId
+      ? await db.prepare("SELECT COUNT(*) AS count FROM clients WHERE account_id = ? AND newsletterOptIn = 1 AND email IS NOT NULL AND email != '' AND industryId = ?").get(req.accountId,industryId)
+      : await db.prepare("SELECT COUNT(*) AS count FROM clients WHERE account_id = ? AND newsletterOptIn = 1 AND email IS NOT NULL AND email != ''").get(req.accountId);
+    return res.json({subject:template.subject,body:template.body,recipientCount:Number(row?.count||0),deliveryEnabled:false,
+      reason:"Broadcast delivery is not enabled for this release. No email has been sent."});
+  }catch(error){
+    return res.status(500).json({error:isProduction?"Internal Server Error":error.message});
   }
+});
+app.post("/api/newsletter/broadcast", authenticateToken, requireAdmin, (_req,res) => {
+  res.setHeader("Cache-Control","no-store");
+  return res.status(503).json({error:"Broadcast delivery is disabled pending verified delivery and approval controls. Use preview.",started:false});
 });
 
 // Private owner/staff review drafts; never send messages or notify customers.
@@ -3727,7 +3677,7 @@ app.get("/api/jobs/:id/messages", authenticateToken, requireAnyPagePermission("j
     if (!job) return res.status(404).json({
       error: "Job not found"
     });
-    const messages = await getJobMessages(req.params.id);
+    const messages = await getJobMessages(req.params.id, req.accountId);
     res.json(messages);
   } catch (error) {
     res.status(500).json({
@@ -3988,7 +3938,7 @@ app.get("/api/portal/:token", async (req, res) => {
     if (!job) return res.status(404).json({ error: "Invalid or expired link" });
     if (isHubHelpPortalJob(job)) {
       const summaryText = String(job.description || "").split("\n\n").at(-1).slice(0, 18000);
-      const rows = await getJobMessages(job.id);
+      const rows = await getJobMessages(job.id, job.account_id);
       const messages = rows.filter(row => row.sender === "Client" || row.sender === "V79 Customer Care")
         .slice(-100).map(row => ({
           id: row.id, sender: row.sender === "Client" ? "Client" : "Support",
@@ -4025,10 +3975,10 @@ app.get("/api/portal/:token", async (req, res) => {
 
     const populatedJob = {
       ...safeJob,
-      activityLog: await getJobActivityLogs(job.id),
-      messages: await getJobMessages(job.id),
+      activityLog: await getJobActivityLogs(job.id, job.account_id),
+      messages: await getJobMessages(job.id, job.account_id),
       lineItems: job.lineItems ? JSON.parse(job.lineItems) : [],
-      deliverables: job.deliverables ? JSON.parse(job.deliverables) : [],
+      deliverables: [], // ClientReviewDocuments owns approved file grants.
       timeLogs: job.timeLogs ? JSON.parse(job.timeLogs) : [],
       stageAssignments: job.stageAssignments ? JSON.parse(job.stageAssignments) : {},
       timerStartedAt: job.timerStartedAt
@@ -4050,47 +4000,38 @@ app.get("/api/portal/:token", async (req, res) => {
       }
     }
     res.setHeader("Cache-Control", "no-store");
-    res.json({ job: populatedJob, settings, payments: summary, billing });
+    const delivery=await db.prepare("SELECT submission_id,submitted_at,accepted_at FROM job_delivery_acceptance WHERE account_id=? AND job_id=?").get(job.account_id,job.id);
+    res.json({ job: populatedJob, settings, payments: summary, billing,
+      delivery:delivery?{submissionId:delivery.submission_id,submittedAt:delivery.submitted_at,acceptedAt:delivery.accepted_at}:null });
   } catch (error) {
     res.status(500).json({ error: isProduction ? "Internal Server Error" : error.message });
   }
 });
 
-app.post("/api/portal/:token/approve-quote", portalActionLimiter, async (req, res) => {
-  try {
-    const job = await getActivePortalJob(req.params.token);
-    if (!job) return res.status(404).json({ error: "Invalid or expired link" });
-    if (isHubHelpPortalJob(job)) return res.status(403).json({ error: "Billing and quote actions are unavailable for support tickets." });
-
-    if (!job.quoteApproved) {
-      if (job.status === "request" || job.status === "estimation") {
-        await updateJobStage(job.id, "in-progress", job.account_id, "Client Portal");
-      }
-      // Approval and durable planning event are committed together. The
-      // FFPRO project may be created later by the retry worker.
-      await db.transaction(async (tx) => {
-        const planningConfigured = Boolean(
-          process.env.FFPRO_PLANNING_GATEWAY_URL &&
-          String(process.env.FFPRO_PLANNING_GATEWAY_SECRET || "").length >= 32
-        );
-        await tx.prepare(
-          "UPDATE jobs SET quoteApproved = 1, depositPolicy = CASE " +
-          "WHEN ? = 1 THEN COALESCE(depositPolicy,'review_pending') ELSE depositPolicy END " +
-          "WHERE id = ? AND account_id = ?"
-        ).run(planningConfigured ? 1 : 0, job.id, job.account_id);
-        await queueTiquetPlanningApproval(tx, {
-          jobId: job.id, accountId: job.account_id, approvedAt: new Date().toISOString()
-        });
-      })();
-      await db.prepare(
-        "INSERT INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (?, ?, ?, ?, ?, ?)"
-      ).run(uuidv4(), job.id, "Quote approved by client", new Date().toISOString(), "Client", job.account_id);
-    }
-
-    res.json({ success: true, alreadyApproved: Boolean(job.quoteApproved) });
-  } catch (error) {
-    res.status(500).json({ error: isProduction ? "Internal Server Error" : error.message });
+app.post("/api/portal/:token/approve-quote", portalActionLimiter, async (req,res)=>{
+ try{
+  const job=await getActivePortalJob(req.params.token);
+  if(!job||isHubHelpPortalJob(job))return res.status(404).json({error:"Quote unavailable"});
+  const result=await db.transaction(async tx=>{
+   const locked=await tx.prepare("SELECT * FROM jobs WHERE id=? AND account_id=? AND secureToken=? AND secureTokenRevokedAt IS NULL FOR UPDATE").get(job.id,job.account_id,req.params.token);
+   if(!locked||locked.status==="cancelled"||!(Date.parse(locked.secureTokenExpires)>Date.now()))throw Object.assign(Error("Quote link expired"),{statusCode:404});
+   if(locked.quoteApproved)return {alreadyApproved:true};
+   if(!["request","estimation"].includes(locked.status))throw Object.assign(Error("Quote is not awaiting approval"),{statusCode:409});
+   const now=new Date().toISOString();
+   await tx.prepare("UPDATE jobs SET quoteApproved=1,depositPolicy=COALESCE(depositPolicy,'review_pending') WHERE id=? AND account_id=?").run(locked.id,locked.account_id);
+   const approvalId=await queueTiquetPlanningApproval(tx,{jobId:locked.id,accountId:locked.account_id,approvedAt:now});
+   await queueApprovedMaterialPlan(tx,{jobId:locked.id,accountId:locked.account_id,approvalId});
+   await tx.prepare('INSERT INTO activity_logs(id,job_id,action,timestamp,"user",account_id) VALUES(?,?,?,?,?,?)')
+    .run(uuidv4(),locked.id,"Quote accepted; financial and material handoff queued",now,"Client",locked.account_id);
+   return {alreadyApproved:false};
+  })();
+  let stagePending=false;
+  const fresh=await db.prepare("SELECT status FROM jobs WHERE id=? AND account_id=?").get(job.id,job.account_id);
+  if(["request","estimation"].includes(fresh?.status)){
+   try{await updateJobStage(job.id,"in-progress",job.account_id,"Client Portal");}catch{stagePending=true;}
   }
+  return res.json({success:true,...result,stagePending});
+ }catch(error){return workflowErrorResponse(res,error);}
 });
 
 async function startPortalWipayCheckout(req, res, paymentKind) {
@@ -4107,11 +4048,12 @@ async function startPortalWipayCheckout(req, res, paymentKind) {
       getSettingsForPortal(job.account_id),
     ]);
     if (!account?.hub_organization_id) return res.status(409).json({ error: "This workspace is not linked to V79 Hub billing.", code: "HUB_BILLING_LINK_REQUIRED" });
+    if(summary.status==='overpayment')return res.status(409).json({error:'Payment reconciliation required.',code:'OVERPAYMENT_REVIEW'});
     if (summary.fullyPaid || summary.outstandingAmount <= 0.005) return res.status(409).json({ error: "This invoice is already fully paid.", code: "ALREADY_PAID" });
     if (paymentKind === "deposit" && !job.quoteApproved) {
       return res.status(409).json({ error: "Approve the quote before paying the project deposit.", code: "QUOTE_APPROVAL_REQUIRED" });
     }
-    if (paymentKind === "final" && !["invoiced", "completed"].includes(job.status)) {
+    if (paymentKind === "final" && (!["invoiced", "completed","paid"].includes(job.status)||!job.invoiceSentAt)) {
       return res.status(409).json({ error: "The final balance becomes payable after the job is invoiced.", code: "INVOICE_NOT_READY" });
     }
 
@@ -4692,6 +4634,7 @@ if (process.env.INTAKE_SECRET) {
     }
   })();
 }
+await startTiquetDashboard(db);
 startPlatformEventPump();
 websiteAckWorker.start();
 

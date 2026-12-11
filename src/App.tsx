@@ -1,6 +1,8 @@
+import {mayLeaveDrafts} from "./unsavedDraft";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Search, Shield, Zap, ChevronDown, UserPlus, Clock, X, Loader2, Menu, Moon, Sun } from "lucide-react";
 import { JobBoard } from "./components/JobBoard";
+import { SupportMailReviewPanel } from "./components/SupportMailReviewPanel";
 import { Sidebar } from "./components/Sidebar";
 import { JobRequestForm } from "./components/JobRequestForm";
 import { Dashboard } from "./components/Dashboard";
@@ -16,7 +18,7 @@ import { ClientPortal } from "./components/ClientPortal";
 import { CommandPalette } from "./components/CommandPalette";
 import { JobDetailModal } from "./components/JobDetailModal";
 import { Job, Employee, PayrollRecord, AppUser, Client, BusinessSettings, AuthenticatedUser, Business, Industry, PagePermission } from "./types";
-import { api, getToken, setToken } from "./api";
+import { api, getToken, setToken, bindApiScope, getApiScope } from "./api";
 import { useSyncedCollection } from "./useSyncedCollection";
 import { readTiquetTab, readTiquetJobId, tiquetNavigationPath } from "./navigationState.js";
 
@@ -54,6 +56,13 @@ export default function App() {
   const [portalRoute] = useState(() => matchPortalPath(window.location.pathname));
 
   const [activeTab, setActiveTab] = useState(() => readTiquetTab(window.location.search));
+  const [historyRevision,setHistoryRevision]=useState(0);
+  const lastNavigation=useRef(window.location.pathname+window.location.search+window.location.hash);
+  const navigateTab=(tab:string)=>{
+    if(tab===activeTab||!canOpenTab(tab)||!mayLeaveDrafts())return;
+    const path=tiquetNavigationPath(window.location.href,tab,null);
+    window.history.pushState({}, "", path);lastNavigation.current=path;setActiveTab(tab);
+  };
   const [isQuickActionsOpen, setIsQuickActionsOpen] = useState(false);
   const [isNewClientModalOpen, setIsNewClientModalOpen] = useState(false);
   const [isLogTimeModalOpen, setIsLogTimeModalOpen] = useState(false);
@@ -70,6 +79,16 @@ export default function App() {
   const [selectedJobForModal, setSelectedJobForModal] = useState<Job | null>(null);
 
   const authenticated = !!currentUser && !!activeBusiness;
+  useEffect(()=>{
+    const invalidate=()=>{
+      setCurrentUser(null);setActiveBusiness(null);setSelectedJobForModal(null);
+      setIsNewClientModalOpen(false);setIsLogTimeModalOpen(false);setIsCommandPaletteOpen(false);
+      setActiveTab("dashboard");
+    };
+    window.addEventListener("tiquet:session-invalidated",invalidate);
+    return()=>window.removeEventListener("tiquet:session-invalidated",invalidate);
+  },[]);
+
 
   // Keep authorized workspace navigation in the URL so refresh restores the page.
   useEffect(() => {
@@ -79,6 +98,7 @@ export default function App() {
     if (path !== window.location.pathname + window.location.search + window.location.hash) {
       window.history.replaceState(window.history.state, "", path);
     }
+    lastNavigation.current=path;
   }, [activeTab, authenticated, portalRoute.matched, resetPasswordRoute.matched]);
   const canAccess = useCallback((permission: PagePermission) => {
     if (!currentUser) return false;
@@ -103,13 +123,27 @@ export default function App() {
   useEffect(() => {
     if (currentUser && !canOpenTab(activeTab)) setActiveTab("dashboard");
   }, [activeTab, currentUser, canOpenTab]);
+  useEffect(()=>{
+    if(!authenticated||portalRoute.matched||resetPasswordRoute.matched)return;
+    const record=()=>{lastNavigation.current=window.location.pathname+window.location.search+window.location.hash;};
+    const pop=()=>{
+      if(!mayLeaveDrafts()){window.history.replaceState({}, "",lastNavigation.current);return;}
+      const tab=readTiquetTab(window.location.search);
+      if(!canOpenTab(tab)){window.history.replaceState({}, "",tiquetNavigationPath(window.location.href,"dashboard",null));setActiveTab("dashboard");}
+      else setActiveTab(tab);
+      setSelectedJobForModal(null);setHistoryRevision(n=>n+1);record();
+    };
+    window.addEventListener("popstate",pop);window.addEventListener("v79:tiquet-navigation",record);
+    return()=>{window.removeEventListener("popstate",pop);window.removeEventListener("v79:tiquet-navigation",record);};
+  },[authenticated,portalRoute.matched,resetPasswordRoute.matched,canOpenTab]);
 
   // On load, if a session token already exists (page refresh, not a fresh
   // login), restore the session instead of bouncing back to the login screen.
   useEffect(() => {
     const restore = async () => {
       try {
-        const me = await api.get<{ id: string; name: string; email: string; role: string; account_id: string; permissions?: PagePermission[]; oauth_provider?: string }>("/auth/me");
+        const me = await api.get<{ id: string; name: string; email: string; role: string; account_id: string; permissions?: PagePermission[]; oauth_provider?: string; workspaceName?: string; hubManagedWorkspace?: boolean }>("/auth/me");
+        bindApiScope(me.account_id,me.id);
         const settings = await api.get<any>("/settings");
         setCurrentUser({
           id: me.id,
@@ -121,7 +155,8 @@ export default function App() {
         });
         setActiveBusiness({
           id: me.account_id,
-          name: settings?.name || "My Business",
+          name: me.hubManagedWorkspace ? (me.workspaceName || "Workspace") : (settings?.name || "My Business"),
+          hubManaged: me.hubManagedWorkspace === true,
           ownerEmail: me.email,
           settings: {
             name: settings?.name || "",
@@ -185,7 +220,7 @@ export default function App() {
       }
     }
   }, [clients]);
-  const { items: employees, setItems: setEmployees } = useSyncedCollection<Employee>("/employees", authenticated && canAccess("payroll"));
+  const { items: employees, setItems: setEmployees, reload: reloadEmployees } = useSyncedCollection<Employee>("/employees", authenticated && canAccess("payroll"));
   const { items: payrollRecords, setItems: setPayrollRecords } = useSyncedCollection<PayrollRecord>("/payroll", authenticated && canAccess("payroll"));
   const { items: users, setItems: setUsers } = useSyncedCollection<AppUser>("/users", authenticated && currentUser?.role === "Admin");
   const { items: industries, setItems: setIndustries } = useSyncedCollection<Industry>("/industries", authenticated && canAccess("clients"));
@@ -193,14 +228,15 @@ export default function App() {
   const [files, setFilesState] = useState<import("./types").FileItem[]>([]);
   const reloadFiles = useCallback(async () => {
     if (!authenticated || !canAccess("files")) return;
+    const scope=getApiScope();
     try {
       const data = await api.get<import("./types").FileItem[]>("/files");
-      setFilesState(data);
+      if(scope===getApiScope())setFilesState(data);
     } catch {
       // non-fatal — file repository will just show empty state
     }
   }, [authenticated, canAccess]);
-  useEffect(() => { reloadFiles(); }, [reloadFiles]);
+  useEffect(() => { setFilesState([]);void reloadFiles(); }, [reloadFiles,activeBusiness?.id,currentUser?.id]);
 
   const [settings, setSettingsState] = useState<BusinessSettings>(DEFAULT_SETTINGS);
   useEffect(() => {
@@ -211,11 +247,12 @@ export default function App() {
     const updated = await api.put<BusinessSettings>("/settings", newSettings);
     setSettingsState(updated);
     if (activeBusiness) {
-      setActiveBusiness({ ...activeBusiness, name: updated.name, settings: updated });
+      setActiveBusiness({ ...activeBusiness, name: activeBusiness.hubManaged ? activeBusiness.name : updated.name, settings: updated });
     }
   };
 
   const handleAuthComplete = (user: AuthenticatedUser, business: Business) => {
+    bindApiScope(business.id,user.id);
     setCurrentUser(user);
     setActiveBusiness(business);
     setActiveTab("dashboard");
@@ -229,6 +266,8 @@ export default function App() {
     setToken(null);
     setCurrentUser(null);
     setActiveBusiness(null);
+    setSelectedJobForModal(null);setFilesState([]);setEmailNotice(null);
+    setIsNewClientModalOpen(false);setIsLogTimeModalOpen(false);setIsCommandPaletteOpen(false);
     void fetch("/api/auth/logout", {
       method: "POST",
       credentials: "same-origin",
@@ -267,7 +306,7 @@ export default function App() {
   }
 
   if (!authenticated) {
-    window.location.replace("/api/platform/start");
+    window.location.replace(window.location.pathname === "/" && !window.location.search && !window.location.hash ? "/brand/official/v1/public-preview-v1.html" : "/api/platform/start");
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="text-center">
@@ -282,8 +321,8 @@ export default function App() {
     <div data-theme={theme} className="v79-tiquet-app flex h-[100dvh] min-h-[100dvh] bg-[#07111f] text-slate-100 font-sans overflow-hidden">
       <Sidebar
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        businessName={settings.name || activeBusiness!.name}
+        setActiveTab={navigateTab}
+        businessName={activeBusiness!.hubManaged ? activeBusiness!.name : (settings.name || activeBusiness!.name)}
         onSwitchBusiness={handleLogout}
         onLogout={handleLogout}
         jobCount={jobs.filter((j) => !["completed", "paid", "cancelled"].includes(j.status)).length}
@@ -417,12 +456,18 @@ export default function App() {
         <div className="flex-1 overflow-auto p-4 sm:p-5 xl:p-6 bg-[#07111f]">
           {activeTab === "dashboard" && <Dashboard jobs={jobs} currency={settings.currency} />}
           {activeTab === "jobs" && (
-            <JobBoard jobs={jobs} setJobs={setJobs} reloadJobs={reloadJobs} employees={employees} clients={clients} settings={settings} canConfirmCustomer={currentUser?.role === "Admin"} />
+            <>
+              {currentUser?.role === "Admin" && <SupportMailReviewPanel key={activeBusiness!.id} workspaceId={activeBusiness!.id} />}
+              <React.Fragment key={activeBusiness!.id+":"+currentUser!.id+":"+historyRevision}>
+                <JobBoard jobs={jobs} setJobs={setJobs} reloadJobs={reloadJobs} employees={employees} clients={clients} settings={settings} canConfirmCustomer={currentUser?.role === "Admin"} />
+              </React.Fragment>
+            </>
           )}
           {activeTab === "clients" && <Clients clients={clients} setClients={setClients} jobs={jobs} industries={industries} currency={settings.currency} />}
           {activeTab === "payroll" && (
             <Payroll
               employees={employees}
+              reloadEmployees={reloadEmployees}
               setEmployees={setEmployees}
               payrollRecords={payrollRecords}
               setPayrollRecords={setPayrollRecords}
@@ -442,21 +487,11 @@ export default function App() {
               <JobRequestForm
                 employees={employees}
                 clients={clients}
-                onSave={(jobData) => {
-                  const newJob: Job = {
-                    ...jobData,
-                    id: crypto.randomUUID(),
-                    createdAt: new Date().toISOString(),
-                    activityLog: [
-                      {
-                        id: crypto.randomUUID(),
-                        action: `Job request initiated for ${jobData.client}`,
-                        timestamp: new Date().toISOString(),
-                        user: currentUser!.name,
-                      },
-                    ],
-                  };
-                  setJobs([newJob, ...jobs]);
+                onSave={async(job) => {
+                  const receipt=await api.post<Job>("/jobs",job);
+                  if(receipt?.id!==job.id||(job.marketingEnquiryReference&&
+                    (receipt.marketingEnquiryReference!==job.marketingEnquiryReference||receipt.marketingHandoffStatus!=="manual-unverified")))throw Error("Job receipt did not match");
+                  await reloadJobs();
                   setActiveTab("jobs");
                 }}
               />
@@ -514,12 +549,12 @@ export default function App() {
         onClose={() => setIsCommandPaletteOpen(false)}
         jobs={jobs}
         clients={clients}
-        onSelectTab={(tab) => setActiveTab(tab)}
+        onSelectTab={navigateTab}
         onSelectJob={(job) => {
           setSelectedJobForModal(job);
         }}
         onSelectClient={() => {
-          setActiveTab("clients");
+          navigateTab("clients");
         }}
       />
 

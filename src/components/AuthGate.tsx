@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Briefcase, Shield, ArrowRight, Loader2, KeyRound } from "lucide-react";
 import { AuthenticatedUser, Business, PagePermission } from "../types";
-import { api, setToken, ApiError } from "../api";
+import { api, setToken, ApiError, bindApiScope } from "../api";
 import { GoogleAuthButton } from "./GoogleAuthButton";
 
 type Step = "login" | "register" | "2fa";
@@ -61,6 +61,7 @@ export function AuthGate({
     setToken(token);
     try {
       const me = await api.get<{ id: string; name: string; email: string; role: string; account_id: string; permissions?: PagePermission[]; oauth_provider?: string; picture?: string; photoUrl?: string }>("/auth/me");
+      bindApiScope(me.account_id,me.id);
       const settings = await api.get<any>("/settings");
 
       const user: AuthenticatedUser = {

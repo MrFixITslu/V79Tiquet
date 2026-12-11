@@ -11,7 +11,7 @@ export async function resolvePlanningFileScope(db,job){
   const q=await db.query(
     'SELECT o.project_id AS "projectId",a.hub_organization_id AS "organizationId" '+
     'FROM tiquet_planning_outbox o JOIN accounts a ON a.id=o.account_id '+
-    'WHERE o.account_id=$1 AND o.job_id=$2 AND o.status=$3 AND o.project_id IS NOT NULL',
+    'WHERE o.account_id=$1 AND o.job_id=$2 AND o.status=$3 AND o.project_id IS NOT NULL AND o.hub_organization_id=a.hub_organization_id',
     [job.account_id,job.id,'sent']);
   const data=q.rows[0];
   if(!data || !UUID.test(data.projectId) || !ORG.test(data.organizationId))
