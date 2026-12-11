@@ -63,7 +63,7 @@ async function boot(){
     run=fs.mkdtempSync(path.join(ROOT,'.ci-file-delta-'));fs.chmodSync(run,0o700);
     fs.mkdirSync(path.join(run,'server'));fs.mkdirSync(path.join(run,'scripts'));
     for(const entry of fs.readdirSync(path.join(ROOT,'server'),{withFileTypes:true})){
-      if(!/\.(js|sql)$/.test(entry.name))continue;
+      if(!/\.(m?js|sql)$/.test(entry.name))continue;
       assert.ok(entry.isFile()&&!entry.isSymbolicLink());
       fs.copyFileSync(path.join(ROOT,'server',entry.name),path.join(run,'server',entry.name));
     }
