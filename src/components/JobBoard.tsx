@@ -1,4 +1,5 @@
 import {api} from "../api";
+import {mayLeaveDrafts} from "../unsavedDraft";
 import React, { useState, useMemo, useEffect } from "react";
 import { readTiquetJobId, tiquetNavigationPath } from "../navigationState.js";
 import { Job, JobStatus, ActivityLogEntry, COLUMNS, Employee, Client, BusinessSettings } from "../types";
@@ -29,12 +30,13 @@ export function JobBoard({
   const [selectedJobId, setSelectedJobId] = useState<string | null>(() => readTiquetJobId(window.location.search));
 
   // Restore an open ticket after refresh once its authorized job data arrives.
-  useEffect(() => {
-    const path = tiquetNavigationPath(window.location.href, "jobs", selectedJobId);
-    if (path !== window.location.pathname + window.location.search + window.location.hash) {
-      window.history.replaceState(window.history.state, "", path);
-    }
-  }, [selectedJobId]);
+  const selectJob=(id:string|null)=>{
+    if(id===selectedJobId||!mayLeaveDrafts())return;
+    if(id&&!jobs.some(j=>j.id===id))return;
+    const path=tiquetNavigationPath(window.location.href,"jobs",id);
+    window.history.pushState({}, "",path);setSelectedJobId(id);
+    window.dispatchEvent(new Event("v79:tiquet-navigation"));
+  };
   const [searchQuery, setSearchQuery] = useState("");
   const [priorityFilter, setPriorityFilter] = useState<string>("all");
   const [assignedFilter, setAssignedFilter] = useState<string>("all");
@@ -172,7 +174,7 @@ export function JobBoard({
                     job={job}
                     moveJob={moveJob}
                     currency={settings.currency}
-                    onClick={() => setSelectedJobId(job.id)}
+                    onClick={() => selectJob(job.id)}
                   />
                 ))}
 
@@ -204,7 +206,7 @@ export function JobBoard({
           employees={employees}
           clients={clients}
           settings={settings}
-          onClose={() => setSelectedJobId(null)}
+          onClose={() => selectJob(null)}
           onChanged={reloadJobs}
           canConfirmCustomer={canConfirmCustomer}
           onUpdate={(updatedJob) => {

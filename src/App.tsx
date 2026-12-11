@@ -56,6 +56,13 @@ export default function App() {
   const [portalRoute] = useState(() => matchPortalPath(window.location.pathname));
 
   const [activeTab, setActiveTab] = useState(() => readTiquetTab(window.location.search));
+  const [historyRevision,setHistoryRevision]=useState(0);
+  const lastNavigation=useRef(window.location.pathname+window.location.search+window.location.hash);
+  const navigateTab=(tab:string)=>{
+    if(tab===activeTab||!canOpenTab(tab)||!mayLeaveDrafts())return;
+    const path=tiquetNavigationPath(window.location.href,tab,null);
+    window.history.pushState({}, "", path);lastNavigation.current=path;setActiveTab(tab);
+  };
   const [isQuickActionsOpen, setIsQuickActionsOpen] = useState(false);
   const [isNewClientModalOpen, setIsNewClientModalOpen] = useState(false);
   const [isLogTimeModalOpen, setIsLogTimeModalOpen] = useState(false);
@@ -91,6 +98,7 @@ export default function App() {
     if (path !== window.location.pathname + window.location.search + window.location.hash) {
       window.history.replaceState(window.history.state, "", path);
     }
+    lastNavigation.current=path;
   }, [activeTab, authenticated, portalRoute.matched, resetPasswordRoute.matched]);
   const canAccess = useCallback((permission: PagePermission) => {
     if (!currentUser) return false;
@@ -115,6 +123,19 @@ export default function App() {
   useEffect(() => {
     if (currentUser && !canOpenTab(activeTab)) setActiveTab("dashboard");
   }, [activeTab, currentUser, canOpenTab]);
+  useEffect(()=>{
+    if(!authenticated||portalRoute.matched||resetPasswordRoute.matched)return;
+    const record=()=>{lastNavigation.current=window.location.pathname+window.location.search+window.location.hash;};
+    const pop=()=>{
+      if(!mayLeaveDrafts()){window.history.replaceState({}, "",lastNavigation.current);return;}
+      const tab=readTiquetTab(window.location.search);
+      if(!canOpenTab(tab)){window.history.replaceState({}, "",tiquetNavigationPath(window.location.href,"dashboard",null));setActiveTab("dashboard");}
+      else setActiveTab(tab);
+      setSelectedJobForModal(null);setHistoryRevision(n=>n+1);record();
+    };
+    window.addEventListener("popstate",pop);window.addEventListener("v79:tiquet-navigation",record);
+    return()=>{window.removeEventListener("popstate",pop);window.removeEventListener("v79:tiquet-navigation",record);};
+  },[authenticated,portalRoute.matched,resetPasswordRoute.matched,canOpenTab]);
 
   // On load, if a session token already exists (page refresh, not a fresh
   // login), restore the session instead of bouncing back to the login screen.
@@ -300,7 +321,7 @@ export default function App() {
     <div data-theme={theme} className="v79-tiquet-app flex h-[100dvh] min-h-[100dvh] bg-[#07111f] text-slate-100 font-sans overflow-hidden">
       <Sidebar
         activeTab={activeTab}
-        setActiveTab={tab=>{if(tab===activeTab||mayLeaveDrafts())setActiveTab(tab);}}
+        setActiveTab={navigateTab}
         businessName={activeBusiness!.hubManaged ? activeBusiness!.name : (settings.name || activeBusiness!.name)}
         onSwitchBusiness={handleLogout}
         onLogout={handleLogout}
@@ -437,7 +458,7 @@ export default function App() {
           {activeTab === "jobs" && (
             <>
               {currentUser?.role === "Admin" && <SupportMailReviewPanel key={activeBusiness!.id} workspaceId={activeBusiness!.id} />}
-              <JobBoard jobs={jobs} setJobs={setJobs} reloadJobs={reloadJobs} employees={employees} clients={clients} settings={settings} canConfirmCustomer={currentUser?.role === "Admin"} />
+              <JobBoard key={activeBusiness!.id+":"+currentUser!.id+":"+historyRevision} jobs={jobs} setJobs={setJobs} reloadJobs={reloadJobs} employees={employees} clients={clients} settings={settings} canConfirmCustomer={currentUser?.role === "Admin"} />
             </>
           )}
           {activeTab === "clients" && <Clients clients={clients} setClients={setClients} jobs={jobs} industries={industries} currency={settings.currency} />}
@@ -526,12 +547,12 @@ export default function App() {
         onClose={() => setIsCommandPaletteOpen(false)}
         jobs={jobs}
         clients={clients}
-        onSelectTab={(tab) => {if(tab===activeTab||mayLeaveDrafts())setActiveTab(tab);}}
+        onSelectTab={navigateTab}
         onSelectJob={(job) => {
           setSelectedJobForModal(job);
         }}
         onSelectClient={() => {
-          if(mayLeaveDrafts())setActiveTab("clients");
+          navigateTab("clients");
         }}
       />
 
