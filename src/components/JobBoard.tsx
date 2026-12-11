@@ -62,7 +62,7 @@ export function JobBoard({
 
   const handleSaveNewJob = async (job:Job) => {
     const result=await api.post<Job>("/jobs",job);
-    if(result?.id!==job.id)throw Error("Job receipt did not match");
+    if(result?.id!==job.id||(job.marketingEnquiryReference&&(result.marketingEnquiryReference!==job.marketingEnquiryReference||result.marketingHandoffStatus!=="manual-unverified")))throw Error("Job receipt did not match");
     await reloadJobs();
   };
 

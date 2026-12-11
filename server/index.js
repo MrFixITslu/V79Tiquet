@@ -8,7 +8,7 @@ import {mountSupportInbox,supportInboxConfig} from "./supportInboxNotice.mjs";
 import {settlementPosition,paymentPosition,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
 import {startTiquetDashboard} from "./tiquet-dashboard-outbox.mjs";
 import { isApprovedWebsiteConversion, isVersionedApprovedConversion } from "./websiteIntakeContract.js";
-import {manualMarketingReference,claimMarketingHandoff} from "./marketingHandoff.js";
+import {manualMarketingReference,claimMarketingHandoff,manualHandoffFingerprint} from "./marketingHandoff.js";
 import { persistApprovedConversion, ConversionConflict } from "./approvedConversion.js";
 import {verifyCommercialCommitment} from "./commercialCommitmentBridge.js";
 import { assertDeliveryAccepted, assertInvoiceApproved, submitDelivery, acceptDelivery, prepareInvoiceDraft, approveInvoiceDraft, moneyMinor, invoiceDraftFingerprint } from "./jobCommercialLifecycle.js";
@@ -1498,7 +1498,8 @@ app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-r
       const linkedClient = await tx.prepare("SELECT id FROM clients WHERE id = ? AND account_id = ?").get(clientId, req.accountId);
       if (!linkedClient) throw Object.assign(Error("Unknown client"),{statusCode:400});
     }
-    await claimMarketingHandoff(tx,{accountId:req.accountId,reference:manualReference,jobId:id,clientId,userId:req.user.id,now:new Date().toISOString()});
+    const claim=await claimMarketingHandoff(tx,{accountId:req.accountId,reference:manualReference,jobId:id,clientId,userId:req.user.id,now:new Date().toISOString(),fingerprint:manualReference?manualHandoffFingerprint({...req.body,marketingEnquiryReference:manualReference}):undefined});
+    if(claim.replay)return {id,marketingEnquiryReference:manualReference,marketingHandoffStatus:"manual-unverified",manualHandoffReplay:true};
     const insertJob = tx.prepare(`
             INSERT INTO jobs (id, title, client, description, status, createdAt, dueDate, amount, priority, invoiceNotes, assignedTo, clientEmail, clientId, secureToken, secureTokenExpires, depositPaid, account_id, lineItems, deliverables, timerStartedAt, stageAssignments, timeLogs)
             VALUES (@id, @title, @client, @description, @status, @createdAt, @dueDate, @amount, @priority, @invoiceNotes, @assignedTo, @clientEmail, @clientId, @secureToken, @secureTokenExpires, @depositPaid, @account_id, @lineItems, @deliverables, @timerStartedAt, @stageAssignments, @timeLogs)
@@ -1585,6 +1586,7 @@ app.post("/api/jobs", authenticateToken, requireAnyPagePermission("jobs", "new-r
     };
     })();
 
+    if(response.manualHandoffReplay===true)return res.status(200).json(response);
     // --- AUTO-CREATE FILE REPOSITORY FOLDER ---
     try {
       const jobFolder = ensureJobFolder(req.accountId, client || 'unknown', id);

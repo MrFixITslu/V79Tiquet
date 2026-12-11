@@ -655,3 +655,6 @@ CREATE TABLE IF NOT EXISTS marketing_manual_handoffs (
  PRIMARY KEY (account_id,enquiry_reference),
  UNIQUE (account_id,job_id)
 );
+
+-- Historical manual claims without a fingerprint require reconciliation.
+ALTER TABLE marketing_manual_handoffs ADD COLUMN IF NOT EXISTS request_fingerprint TEXT;
