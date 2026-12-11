@@ -458,7 +458,9 @@ export default function App() {
           {activeTab === "jobs" && (
             <>
               {currentUser?.role === "Admin" && <SupportMailReviewPanel key={activeBusiness!.id} workspaceId={activeBusiness!.id} />}
-              <JobBoard key={activeBusiness!.id+":"+currentUser!.id+":"+historyRevision} jobs={jobs} setJobs={setJobs} reloadJobs={reloadJobs} employees={employees} clients={clients} settings={settings} canConfirmCustomer={currentUser?.role === "Admin"} />
+              <React.Fragment key={activeBusiness!.id+":"+currentUser!.id+":"+historyRevision}>
+                <JobBoard jobs={jobs} setJobs={setJobs} reloadJobs={reloadJobs} employees={employees} clients={clients} settings={settings} canConfirmCustomer={currentUser?.role === "Admin"} />
+              </React.Fragment>
             </>
           )}
           {activeTab === "clients" && <Clients clients={clients} setClients={setClients} jobs={jobs} industries={industries} currency={settings.currency} />}
