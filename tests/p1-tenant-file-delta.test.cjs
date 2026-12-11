@@ -8,6 +8,7 @@ const {spawn}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
 const DB='postgresql://tiquet_test:tiquet_test_password@127.0.0.1:5432/tiquet_test';
 const SECRET='ci_jwt_secret_0123456789abcdef0123456789abcdef';
+const API_PORT=3050;
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.NODE_ENV!=='test'||
    process.env.DATABASE_URL!==DB||process.env.JWT_SECRET!==SECRET||
    process.env.CI_TENANT_FILE_DELTA!=='1')throw Error('REFUSING_NON_DISPOSABLE_FILE_DELTA');
@@ -25,7 +26,7 @@ const jobUrl=id=>'/api/files/'+id.account+'/Synthetic/'+id.job+'/fixture.txt';
 const token=id=>jwt.sign({id:id.user,account_id:id.account,hub_managed:true,
   hub_organization_id:id.org},SECRET,{expiresIn:'10m',jwtid:randomUUID()});
 async function api(route,auth,method='GET'){
-  return fetch('http://127.0.0.1:3000'+route,{method,redirect:'manual',
+  return fetch('http://127.0.0.1:'+API_PORT+route,{method,redirect:'manual',
     signal:AbortSignal.timeout(5000),headers:auth?{authorization:'Bearer '+auth}:{}});
 }
 async function check(name,action){
@@ -46,7 +47,7 @@ async function boot(){
     PATH:process.env.PATH,NODE_ENV:'production',DATABASE_URL:DB,JWT_SECRET:SECRET,
     SUPER_ADMIN_JWT_SECRET:'synthetic_file_admin_secret_0123456789abcdef',
     V79_ALLOW_LEGACY_AUTH:'0',V79_HUB_MANAGED_BILLING:'1',
-    V79_ENTITLEMENT_RECHECK_ENABLED:'0',SEED_DEMO_DATA:'false',PORT:'3050'}});
+    V79_ENTITLEMENT_RECHECK_ENABLED:'0',SEED_DEMO_DATA:'false',PORT:String(API_PORT)}});
   for(let i=0;i<80;i++){
     if(child.exitCode!==null)throw Error('API_EXITED');
     try{const r=await api('/health');if(r.ok)return;}catch{}

@@ -82,7 +82,10 @@ test('handler acknowledges exact Hub delivery and fails closed',async()=>{
 test('production wiring requires a dedicated key and preserves canonical display on provisioning',()=>{
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const platform=read('server/platform.js');
- const route=platform.slice(platform.indexOf('router.post("/organization/name/sync"'),platform.indexOf('router.use('));
+ const start=platform.indexOf('router.post("/organization/name/sync"');
+ const end=platform.indexOf('createOrganizationNameSyncHandler(db));',start);
+ assert.ok(start>=0&&end>start,'dedicated rename route must be mounted');
+ const route=platform.slice(start,end+'createOrganizationNameSyncHandler(db));'.length);
  assert.match(route,/V79_ORG_NAME_TIQ_SECRET/);
  assert.doesNotMatch(route,/V79_PLATFORM_SHARED_SECRET|V79_TIQUET_LAUNCH_SECRET/);
  assert.match(route,/Buffer.isBuffer\(req.rawBody\)/);
