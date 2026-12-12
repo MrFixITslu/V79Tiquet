@@ -1,4 +1,5 @@
 import express from "express";
+import {readSettlementDashboard} from "./settlementDashboard.js";
 import crypto from "node:crypto";
 import db from "./db.js";
 import { provisionHubIdentity } from "./hubProvisioning.js";
@@ -270,6 +271,8 @@ router.get("/summary/:accountId", async (req, res) => {
       "SELECT COALESCE(SUM(amount), 0) AS total FROM jobs WHERE account_id = ? AND amount IS NOT NULL"
     ).get(resolvedAccountId);
 
+    const settlement = await readSettlementDashboard(db,resolvedAccountId).catch(()=>({version:1,status:"unavailable",jobCount:null,classifiedCount:null,reconciliationCount:null,currencies:null}));
+    res.setHeader("Cache-Control","no-store");
     res.json({
       product: "tiquet",
       subjectId: account.id,
@@ -285,6 +288,7 @@ router.get("/summary/:accountId", async (req, res) => {
         teamMembers: Number(teamRow?.count || 0),
         unreadNotifications: Number(unreadRow?.count || 0),
         jobValueTotal: Number(amountRow?.total || 0),
+        settlement,
         jobsByStatus: Object.fromEntries((statusRows || []).map(row => [String(row.status), Number(row.count || 0)])),
       },
       generatedAt: new Date().toISOString(),
