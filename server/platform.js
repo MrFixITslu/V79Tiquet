@@ -253,11 +253,14 @@ router.get("/summary/:accountId", async (req, res) => {
 
   try {
     const account = await db.prepare(
-      "SELECT id, name, status, plan, createdAt, hub_organization_id FROM accounts WHERE id = ? OR hub_organization_id = ? LIMIT 1"
-    ).get(accountId, accountId);
-    if (!account) return res.status(404).json({ error: "Tiquet account not found." });
-    // The requested subject can be the Hub organisation ID; data rows use Tiquet's account ID.
-    const resolvedAccountId = account.id;
+      "SELECT id, name, status, plan, createdAt, hub_organization_id FROM accounts WHERE hub_organization_id = ? LIMIT 2"
+    ).all(accountId);
+    // The signed Hub subject belongs exclusively to the Hub organisation namespace.
+    // Never resolve a native account ID as an alternative organisation identifier.
+    if (account.length > 1) return res.status(409).json({ error: "Tiquet workspace mapping requires reconciliation." });
+    const mappedAccount = account[0];
+    if (!mappedAccount || mappedAccount.hub_organization_id !== accountId) return res.status(404).json({ error: "Tiquet account not found." });
+    const resolvedAccountId = mappedAccount.id;
 
     const [clientsRow, jobsRow, statusRows, teamRow, unreadRow] = await Promise.all([
       db.prepare("SELECT COUNT(*) AS count FROM clients WHERE account_id = ?").get(resolvedAccountId),
@@ -275,12 +278,13 @@ router.get("/summary/:accountId", async (req, res) => {
     res.setHeader("Cache-Control","no-store");
     res.json({
       product: "tiquet",
-      subjectId: account.id,
+      subjectId: mappedAccount.id,
+      organizationId: mappedAccount.hub_organization_id,
       account: {
-        name: account.name,
-        status: account.status || "active",
-        plan: account.plan || "trial",
-        createdAt: account.createdAt || null,
+        name: mappedAccount.name,
+        status: mappedAccount.status || "active",
+        plan: mappedAccount.plan || "trial",
+        createdAt: mappedAccount.createdAt || null,
       },
       metrics: {
         clients: Number(clientsRow?.count || 0),
