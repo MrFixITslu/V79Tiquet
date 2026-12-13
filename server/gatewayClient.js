@@ -64,13 +64,14 @@ async function deliverPayload(payload, label) {
  * paymentReference while the immutable ffproEventId drives idempotency.
  */
 export async function sendPaymentEvent(payment, job, workspaceNumber, settings) {
+  if(!['XCD','USD'].includes(payment.payment_currency)||payment.payment_currency!==settings?.currency)return 'permanent-failure';
   const payload = {
     eventId: payment.ffproEventId,
     workspaceNumber,
     jobId: job.id,
     jobTitle: job.title,
     amount: Number(payment.amount || 0),
-    currency: (settings && settings.currency) || 'USD',
+    currency: payment.payment_currency,
     paidAt: payment.receivedAt || payment.recordedAt || new Date().toISOString(),
     paymentReference: payment.reference || payment.id,
     customer: job.client ? { name: job.client } : undefined,
@@ -83,13 +84,14 @@ export async function sendPaymentEvent(payment, job, workspaceNumber, settings) 
  * pending by the pre-ledger implementation. New payment flows do not use this.
  */
 export async function sendPaidEvent(job, workspaceNumber, settings) {
+  if(!['XCD','USD'].includes(settings?.currency))return 'permanent-failure';
   const payload = {
     eventId: job.ffproEventId,
     workspaceNumber,
     jobId: job.id,
     jobTitle: job.title,
     amount: Number(job.amount || 0),
-    currency: (settings && settings.currency) || 'USD',
+    currency: settings.currency,
     paidAt: new Date().toISOString(),
     paymentReference: job.id,
     customer: job.client ? { name: job.client } : undefined,

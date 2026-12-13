@@ -36,9 +36,11 @@ export function snapshotCommercialTerms(job) {
 
 export async function queueTiquetPlanningApproval(tx,{jobId,accountId,approvedAt}) {
   const id=planningEventId(accountId,jobId);
-  const job=(await tx.query('SELECT j.amount,j.depositPolicy,j.intakeEventId,s.currency FROM jobs j LEFT JOIN settings s ON s.account_id=j.account_id WHERE j.id=$1 AND j.account_id=$2 FOR UPDATE OF j',[jobId,accountId])).rows[0];
-  if(!job) throw Object.assign(new Error('Job not found'),{statusCode:404});
   const account=(await tx.query('SELECT hub_organization_id FROM accounts WHERE id=$1 FOR SHARE',[accountId])).rows[0];
+  const rows=(await tx.query('SELECT j.amount,j.depositPolicy,j.intakeEventId,s.currency FROM jobs j LEFT JOIN settings s ON s.account_id=j.account_id WHERE j.id=$1 AND j.account_id=$2 FOR UPDATE OF j',[jobId,accountId])).rows;
+  const job=rows[0];
+  if(!job) throw Object.assign(new Error('Job not found'),{statusCode:404});
+  if(rows.length!==1)throw Object.assign(Error('Workspace currency requires reconciliation'),{statusCode:409});
   if(!ORG.test(account?.hub_organization_id||'')) throw Object.assign(new Error('Verified Hub organisation required before approval.'),{statusCode:409});
   const finance=snapshotCommercialTerms(job);
   if(job.intakeEventId){

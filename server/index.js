@@ -5,7 +5,7 @@ import { validEmployeeHourlyRatePatch } from "./employeeRateValidation.mjs";
 import { dashboardPaymentSummary } from './dashboardPaymentSummary.js';
 import {dispatchApprovedInvoice,invoiceDispatchStatus,reconcileInvoiceDispatch} from "./invoiceDispatch.js";
 import {mountSupportInbox,supportInboxConfig} from "./supportInboxNotice.mjs";
-import {settlementPosition,paymentPosition,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
+import {validatedPaymentPosition,paymentPosition,currencyFor,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
 import {startTiquetDashboard} from "./tiquet-dashboard-outbox.mjs";
 import { isApprovedWebsiteConversion, isVersionedApprovedConversion } from "./websiteIntakeContract.js";
 import {manualMarketingReference,claimMarketingHandoff,manualHandoffFingerprint} from "./marketingHandoff.js";
@@ -1287,7 +1287,9 @@ const updateJobStage = async (id, newStatus, accountId, userName = "System") => 
 async function triggerFfproSync(jobId, accountId) {
   const job = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(jobId, accountId);
   if (!job || job.status !== 'paid' || !job.ffproEventId) return;
-  const settings = await db.prepare("SELECT currency FROM settings WHERE account_id = ?").get(accountId);
+  const settings = await currencyFor(db,accountId,jobId);
+  const position = await paymentPosition(db,accountId,jobId);
+  if(position.status!=='settled'||position.adjustmentRevision!==0) return;
   const account = await db.prepare("SELECT hub_organization_id FROM accounts WHERE id = ?").get(accountId);
   const organizationRef = account?.hub_organization_id || accountId;
   const delivery = await sendPaidEvent(job, organizationRef, settings);
@@ -1311,7 +1313,9 @@ async function triggerFfproPaymentSync(paymentId, accountId) {
     .get(payment.jobId, accountId);
   if (!job) return;
 
-  const settings = await db.prepare("SELECT currency FROM settings WHERE account_id = ?").get(accountId);
+  const settings = await currencyFor(db,accountId,job.id);
+  await paymentPosition(db,accountId,job.id);
+  if(payment.payment_currency!==settings.currency) return;
   const account = await db.prepare("SELECT hub_organization_id FROM accounts WHERE id = ?").get(accountId);
   const organizationRef = account?.hub_organization_id || accountId;
   const delivery = await sendPaymentEvent(payment, job, organizationRef, settings);
@@ -2229,6 +2233,7 @@ async function loadInvoiceContext(id, accountId, executor=db) {
   if (!job) return null;
   const client = job.clientId ? await executor.prepare("SELECT * FROM clients WHERE id = ? AND account_id = ?").get(job.clientId, accountId) : null;
   const settings = await executor.prepare("SELECT * FROM settings WHERE account_id = ? LIMIT 1").get(accountId);
+  await currencyFor(executor,accountId,job.id);
   const paidAmount=(await paymentPosition(executor,accountId,job.id)).paidMinor/100;
   return { job, client, settings: settings || {}, paidAmount };
 }
@@ -2550,9 +2555,9 @@ app.post("/api/jobs/:id/review-deposit-policy",
 
 app.get("/api/payments/positions",authenticateToken,requireAnyPagePermission("invoices"),async(req,res)=>{
  try{
-  const rows=(await db.query("SELECT job_id,gross_minor,refund_minor,credit_minor,adjustment_revision,agreed_minor FROM job_payment_positions WHERE account_id=$1",[req.accountId])).rows;
+  const rows=(await db.query("SELECT job_id,gross_minor,refund_minor,credit_minor,adjustment_revision,agreed_minor,ledger_currency,currency_conflict FROM job_payment_positions WHERE account_id=$1",[req.accountId])).rows;
   res.setHeader("Cache-Control","no-store");
-  return res.json(rows.map(r=>({jobId:r.job_id,...settlementPosition({grossMinor:Number(r.gross_minor),refundMinor:Number(r.refund_minor),creditMinor:Number(r.credit_minor),adjustmentRevision:Number(r.adjustment_revision),agreedValueMinor:Number(r.agreed_minor)})})));
+  return res.json(rows.map(r=>({jobId:r.job_id,...validatedPaymentPosition(r)})));
  }catch(e){return workflowErrorResponse(res,e);}
 });
 app.get("/api/jobs/:id/payment-adjustments",authenticateToken,requireAdmin,async(req,res)=>{
@@ -2601,8 +2606,7 @@ app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"
       if(job.status==="cancelled")reject(409,"CANCELLED_TICKET","Cannot record payment against a cancelled ticket.");
       const jobValue=Number(job.amount);
       if(!Number.isFinite(jobValue)||jobValue<=0)reject(409,"JOB_AMOUNT_REQUIRED","Record the agreed job amount first.");
-      const settings=await tx.prepare("SELECT currency FROM settings WHERE account_id=?").get(req.accountId);
-      if(!["XCD","USD"].includes(settings?.currency))reject(409,"CURRENCY_REQUIRED","Record the actual workspace currency.");
+      const settings=await currencyFor(tx,req.accountId,job.id);
       if(method==="card_external"&&reference){
         await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['wipay:transaction:'+reference]);
         const provider=await tx.prepare("SELECT payment_id FROM verified_provider_payment_receipts WHERE provider_transaction_id=?").get(reference);
@@ -2716,25 +2720,38 @@ app.put("/api/settings", authenticateToken, requireAdmin, async (req, res) => {
     return badRequest(res, error.message);
   }
   try {
-    const existing = await db.prepare("SELECT id FROM settings WHERE account_id = ?").get(req.accountId);
+    if(!['XCD','USD'].includes(currency))return badRequest(res,"Select XCD or USD.");
+    await db.transaction(async tx=>{
+      await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE',[req.accountId]);
+      const prior=(await tx.query('SELECT id,currency FROM settings WHERE account_id=$1',[req.accountId])).rows;
+      if(prior.length>1)throw Object.assign(Error("Workspace settings require reconciliation"),{statusCode:409});
+      const existing=prior[0];
+      if(!existing||existing.currency!==currency){
+        const committed=(await tx.query(`SELECT EXISTS(SELECT 1 FROM payments WHERE account_id=$1)
+          OR EXISTS(SELECT 1 FROM payment_adjustments WHERE account_id=$1)
+          OR EXISTS(SELECT 1 FROM tiquet_planning_outbox WHERE account_id=$1)
+          OR EXISTS(SELECT 1 FROM job_invoice_drafts WHERE account_id=$1)
+          OR EXISTS(SELECT 1 FROM job_invoice_dispatches WHERE account_id=$1)
+          OR EXISTS(SELECT 1 FROM jobs WHERE account_id=$1 AND (quoteApproved<>0 OR invoiceSentAt IS NOT NULL OR status='paid')) AS committed`,[req.accountId])).rows[0];
+        if(committed?.committed)throw Object.assign(Error("Currency cannot change while historical financial commitments exist; reconcile first"),{statusCode:409,code:"PAYMENT_CURRENCY_MISMATCH"});
+      }
     if (existing) {
-      await db.prepare(`
+      await tx.prepare(`
                 UPDATE settings 
                 SET name = ?, address = ?, email = ?, phone = ?, logoUrl = ?, website = ?, paymentTerms = ?, currency = ?, taxRate = ?,
                     invoiceCopyEmail = COALESCE(?, invoiceCopyEmail)
                 WHERE account_id = ?
             `).run(name, address, email, phone, logoUrl, website, paymentTerms, currency, taxRate, copyAddress === undefined ? null : copyAddress, req.accountId);
     } else {
-      await db.prepare(`
+      await tx.prepare(`
                 INSERT INTO settings (id, name, address, email, phone, logoUrl, website, paymentTerms, currency, taxRate, invoiceCopyEmail, account_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(uuidv4(), name, address, email, phone, logoUrl, website, paymentTerms, currency, taxRate, copyAddress === undefined ? "" : copyAddress, req.accountId);
     }
+    })();
     res.json(await db.prepare("SELECT * FROM settings WHERE account_id = ?").get(req.accountId));
   } catch (error) {
-    res.status(500).json({
-      error: isProduction ? "Internal Server Error" : error.message
-    });
+    return workflowErrorResponse(res,error);
   }
 });
 

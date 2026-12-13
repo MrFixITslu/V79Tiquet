@@ -607,9 +607,19 @@ CREATE OR REPLACE VIEW job_payment_positions AS
  COALESCE(p.gross_minor,0)::bigint AS gross_minor,
  COALESCE(a.refund_minor,0)::bigint AS refund_minor,
  COALESCE(a.credit_minor,0)::bigint AS credit_minor,
- COALESCE(a.adjustment_revision,0)::bigint AS adjustment_revision
+ COALESCE(a.adjustment_revision,0)::bigint AS adjustment_revision,
+ o.commercial_snapshot->>'currency' AS ledger_currency,
+ CASE
+   WHEN o.job_id IS NULL THEN (p.receipt_count>0 OR a.adjustment_revision>0 OR j.invoiceSentAt IS NOT NULL OR j.status='paid')
+   ELSE (NOT COALESCE(o.commercial_snapshot->>'currency' IN ('XCD','USD'),false)
+     OR w.n<>1 OR w.currency IS DISTINCT FROM o.commercial_snapshot->>'currency'
+     OR EXISTS(SELECT 1 FROM payments x WHERE x.account_id=j.account_id AND x.jobId=j.id AND x.status='recorded' AND x.payment_currency IS DISTINCT FROM o.commercial_snapshot->>'currency')
+     OR EXISTS(SELECT 1 FROM payment_adjustments x WHERE x.account_id=j.account_id AND x.job_id=j.id AND x.state='approved' AND x.currency IS DISTINCT FROM o.commercial_snapshot->>'currency'))
+ END AS currency_conflict
  FROM jobs j
- LEFT JOIN LATERAL (SELECT SUM(ROUND(amount::numeric*100)) AS gross_minor FROM payments WHERE account_id=j.account_id AND jobId=j.id AND status='recorded') p ON TRUE
+ LEFT JOIN tiquet_planning_outbox o ON o.account_id=j.account_id AND o.job_id=j.id
+ CROSS JOIN LATERAL (SELECT count(*) n,min(currency) currency FROM settings WHERE account_id=j.account_id) w
+ LEFT JOIN LATERAL (SELECT SUM(ROUND(amount::numeric*100)) AS gross_minor,COUNT(*) AS receipt_count FROM payments WHERE account_id=j.account_id AND jobId=j.id AND status='recorded') p ON TRUE
  LEFT JOIN LATERAL (SELECT SUM(amount_minor) FILTER(WHERE kind='refund') AS refund_minor,SUM(amount_minor) FILTER(WHERE kind='credit_note') AS credit_minor,COUNT(*) AS adjustment_revision FROM payment_adjustments WHERE account_id=j.account_id AND job_id=j.id AND state='approved') a ON TRUE;
 
 

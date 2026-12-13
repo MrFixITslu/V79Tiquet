@@ -25,7 +25,7 @@ export async function sendTiquetPlanningClosure({
   if(!baseUrl||!/^https:\/\//.test(baseUrl)||!secret||secret.length<32)
     return {kind:'disabled'};
   const record=(await db.query(
-    'SELECT a.hub_organization_id AS "organizationId",j.status,j.amount,j.invoiceSentAt AS "invoiceSentAt",d.accepted_at AS "acceptedAt",'+
+    'SELECT a.hub_organization_id AS "organizationId",j.status,j.amount,j.invoiceSentAt AS "invoiceSentAt",d.accepted_at AS "acceptedAt",m.currency_conflict,'+
     "((m.gross_minor-m.refund_minor)/100.0) AS paid,((m.agreed_minor-m.credit_minor)/100.0) AS effective_due "+
     'FROM tiquet_planning_closure_outbox c '+
     'JOIN accounts a ON a.id=c.account_id '+
@@ -36,6 +36,7 @@ export async function sendTiquetPlanningClosure({
     'WHERE c.account_id=$1 AND c.job_id=$2 AND c.project_id=$3',
     [row.accountId,row.jobId,row.projectId])).rows[0];
   if(!record?.organizationId)return {kind:'retry',reason:'No provisioned organisation'};
+  if(record.currency_conflict!==false)return {kind:'retry',reason:'Payment currency requires explicit reconciliation'};
   const due=Number(record.effective_due??record.amount),paid=Number(record.paid);
   if(record.status!=='paid'||!record.acceptedAt||record.amount==null||!Number.isFinite(due)||due<0||!Number.isFinite(paid)||Math.round(paid*100)!==Math.round(due*100)||(due>0&&!record.invoiceSentAt))
     return {kind:'retry',reason:'Accepted delivery, issued invoice and full settlement required'};

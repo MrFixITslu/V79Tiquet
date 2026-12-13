@@ -41,7 +41,7 @@ export async function readSettlementDashboard(db,accountId){
  SELECT p.job_id,j.status,p.agreed_minor::text,p.gross_minor::text,p.refund_minor::text,
         p.credit_minor::text,p.adjustment_revision::text,
         o.currency,
-        (o.n<>1 OR w.n<>1 OR o.currency IS DISTINCT FROM w.currency OR EXISTS(
+        (p.currency_conflict OR o.n<>1 OR w.n<>1 OR o.currency IS DISTINCT FROM w.currency OR EXISTS(
           SELECT 1 FROM payments x WHERE x.account_id=p.account_id AND x.jobId=p.job_id AND x.status='recorded'
             AND x.amount<>0 AND x.payment_currency IS DISTINCT FROM o.currency
         ) OR EXISTS(

@@ -22,6 +22,7 @@ export async function dashboardPaymentSummary(db, accountId) {
     )
     SELECT totals.*, receipts.count,
       CASE WHEN workspace.currency IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM relevant WHERE currency_conflict)
         AND NOT EXISTS (
           SELECT 1 FROM relevant r WHERE
           (r.gross_minor<>0 OR r.refund_minor<>0 OR r.credit_minor<>0 OR

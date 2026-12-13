@@ -12,20 +12,26 @@ export function settlementPosition({grossMinor,refundMinor,creditMinor,adjustmen
  const paidMinor=grossMinor-refundMinor,invoiceMinor=agreedValueMinor-creditMinor;
  return {grossMinor,refundMinor,creditMinor,adjustmentRevision,paidMinor,invoiceMinor,overpaidMinor:Math.max(0,paidMinor-invoiceMinor),outstandingMinor:Math.max(0,invoiceMinor-paidMinor),status:paidMinor===invoiceMinor?'settled':paidMinor>invoiceMinor?'overpayment':'outstanding'};
 }
-export async function paymentPosition(db,accountId,jobId){
- const row=(await db.query('SELECT gross_minor,refund_minor,credit_minor,adjustment_revision,agreed_minor FROM job_payment_positions WHERE account_id=$1 AND job_id=$2',[accountId,jobId])).rows[0];
+export function validatedPaymentPosition(row){
  if(!row)bad('Job unavailable','JOB_NOT_FOUND',404);
+ if(row.currency_conflict!==false)bad('Payment currency requires explicit reconciliation','PAYMENT_CURRENCY_MISMATCH');
  return settlementPosition({grossMinor:Number(row.gross_minor),refundMinor:Number(row.refund_minor),creditMinor:Number(row.credit_minor),adjustmentRevision:Number(row.adjustment_revision),agreedValueMinor:Number(row.agreed_minor)});
+}
+export async function paymentPosition(db,accountId,jobId){
+ const row=(await db.query('SELECT gross_minor,refund_minor,credit_minor,adjustment_revision,agreed_minor,ledger_currency,currency_conflict FROM job_payment_positions WHERE account_id=$1 AND job_id=$2',[accountId,jobId])).rows[0];
+ return validatedPaymentPosition(row);
 }
 async function lockJob(tx,accountId,jobId){
  const job=await tx.prepare('SELECT * FROM jobs WHERE id=? AND account_id=? FOR UPDATE').get(jobId,accountId);
  if(!job)bad('Job unavailable','JOB_NOT_FOUND',404);
  return job;
 }
-async function currencyFor(tx,accountId,jobId){
+export async function currencyFor(tx,accountId,jobId){
+ // Serialize settings changes against monetary writes and quote approval.
+ await tx.query('SELECT id FROM accounts WHERE id=$1 FOR SHARE',[accountId]);
  const rows=(await tx.query('SELECT a.hub_organization_id,s.currency,p.commercial_snapshot FROM accounts a LEFT JOIN settings s ON s.account_id=a.id LEFT JOIN tiquet_planning_outbox p ON p.account_id=a.id AND p.job_id=$2 WHERE a.id=$1',[accountId,jobId])).rows;
  const row=rows[0];
- if(rows.length!==1||!row||!['XCD','USD'].includes(row.currency)||(row.commercial_snapshot&&row.commercial_snapshot.currency!==row.currency))bad('Invoice currency requires reconciliation','PAYMENT_CURRENCY_MISMATCH');
+ if(rows.length!==1||!row||!['XCD','USD'].includes(row.currency)||row.commercial_snapshot?.currency!==row.currency)bad('Approved invoice currency requires reconciliation','PAYMENT_CURRENCY_MISMATCH');
  return row;
 }
 async function audit(tx,accountId,jobId,actor,message,now){
@@ -73,6 +79,7 @@ export async function proposePaymentAdjustment(db,{accountId,jobId,actor,request
   const job=await lockJob(tx,accountId,jobId);await assertLinkedFinanceOwner(tx,accountId,actor);
   const scope=await currencyFor(tx,accountId,jobId);
   if(scope.currency!==currency)bad('Adjustment currency mismatch');
+  await paymentPosition(tx,accountId,jobId);
   const existing=(await tx.query('SELECT * FROM payment_adjustments WHERE account_id=$1 AND request_id=$2',[accountId,requestId])).rows[0];
   if(existing){if(existing.fingerprint!==fp)bad('Adjustment request conflict');return {adjustmentId:existing.id,fingerprint:fp,state:existing.state,duplicate:true};}
   if(kind==='credit_note'&&!job.invoiceSentAt)bad('Credit note requires an issued invoice');

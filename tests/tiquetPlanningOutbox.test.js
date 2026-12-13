@@ -21,10 +21,10 @@ test('Approval outbox queues using transaction handle, never live CRM lead',asyn
   }};
   const id=await queueTiquetPlanningApproval(tx,{jobId:'j1',accountId:'a1',approvedAt:'2026-11-14T10:00:00.000Z'});
   assert.equal(q.length,3);
-  assert.match(q[0].sql,/WHERE j.id=\$1 AND j.account_id=\$2 FOR UPDATE OF j/);
-  assert.deepEqual(q[0].params,['j1','a1']);
-  assert.match(q[1].sql,/FROM accounts WHERE id=\$1 FOR SHARE/);
-  assert.deepEqual(q[1].params,['a1']);
+  assert.match(q[0].sql,/FROM accounts WHERE id=\$1 FOR SHARE/);
+  assert.deepEqual(q[0].params,['a1']);
+  assert.match(q[1].sql,/WHERE j.id=\$1 AND j.account_id=\$2 FOR UPDATE OF j/);
+  assert.deepEqual(q[1].params,['j1','a1']);
   assert.match(q[2].sql,/ON CONFLICT\(account_id,job_id\) DO NOTHING/);
   assert.deepEqual(q[2].params.slice(0,4),['a1','j1',id,'2026-11-14T10:00:00.000Z']);
   assert.deepEqual(JSON.parse(q[2].params[4]),{currency:'XCD',agreedValueMinor:100000,budgetMinor:null,depositPolicy:'twenty_percent',depositMinor:20000});
@@ -86,7 +86,7 @@ test('Approval without a scoped job or verified quote never inserts the outbox e
     const calls=[];
     const tx={query:async(sql,params)=>{calls.push(sql);return {rows:sql.includes('FROM accounts')?[{hub_organization_id:'org-verified'}]:rows};}};
     await assert.rejects(queueTiquetPlanningApproval(tx,{jobId:'j1',accountId:'a1',approvedAt:'fixture'}));
-    assert.equal(calls.length,rows.length?2:1);assert.ok(calls.every(sql=>sql.startsWith('SELECT')));
+    assert.equal(calls.length,2);assert.ok(calls.every(sql=>sql.startsWith('SELECT')));
   }
 });
 
