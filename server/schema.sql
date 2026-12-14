@@ -602,7 +602,19 @@ CREATE TABLE IF NOT EXISTS payment_adjustments(
 );
 CREATE INDEX IF NOT EXISTS payment_adjustments_job_idx ON payment_adjustments(account_id,job_id,state);
 CREATE INDEX IF NOT EXISTS payment_adjustments_payment_idx ON payment_adjustments(payment_id) WHERE payment_id IS NOT NULL;
+-- Legacy seven-column contract retained for original-image startup.
 CREATE OR REPLACE VIEW job_payment_positions AS
+ SELECT j.account_id,j.id AS job_id,ROUND(COALESCE(j.amount,0)::numeric*100)::bigint AS agreed_minor,
+ COALESCE(p.gross_minor,0)::bigint AS gross_minor,
+ COALESCE(a.refund_minor,0)::bigint AS refund_minor,
+ COALESCE(a.credit_minor,0)::bigint AS credit_minor,
+ COALESCE(a.adjustment_revision,0)::bigint AS adjustment_revision
+ FROM jobs j
+ LEFT JOIN LATERAL (SELECT SUM(ROUND(amount::numeric*100)) AS gross_minor FROM payments WHERE account_id=j.account_id AND jobId=j.id AND status='recorded') p ON TRUE
+ LEFT JOIN LATERAL (SELECT SUM(amount_minor) FILTER(WHERE kind='refund') AS refund_minor,SUM(amount_minor) FILTER(WHERE kind='credit_note') AS credit_minor,COUNT(*) AS adjustment_revision FROM payment_adjustments WHERE account_id=j.account_id AND job_id=j.id AND state='approved') a ON TRUE;
+
+-- Versioned financial reconciliation contract; new consumers must use v2.
+CREATE OR REPLACE VIEW job_payment_positions_v2 AS
  SELECT j.account_id,j.id AS job_id,ROUND(COALESCE(j.amount,0)::numeric*100)::bigint AS agreed_minor,
  COALESCE(p.gross_minor,0)::bigint AS gross_minor,
  COALESCE(a.refund_minor,0)::bigint AS refund_minor,

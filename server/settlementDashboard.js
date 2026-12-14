@@ -53,7 +53,7 @@ export async function readSettlementDashboard(db,accountId){
           AND d.pdf_sha256 ~ '^[0-9a-f]{64}$' AND d.invoice_issued_at IS NOT NULL) AS dispatch_confirmed,
         EXISTS(SELECT 1 FROM job_invoice_dispatches d WHERE d.account_id=p.account_id AND d.job_id=p.job_id
           AND (d.state IN ('sending','uncertain') OR (d.state='sent' AND NOT COALESCE(d.provider_message_id=d.dispatch_message_id AND d.pdf_sha256 ~ '^[0-9a-f]{64}$' AND d.invoice_issued_at IS NOT NULL,false)))) AS dispatch_uncertain
- FROM job_payment_positions p JOIN jobs j ON j.id=p.job_id AND j.account_id=p.account_id
+ FROM job_payment_positions_v2 p JOIN jobs j ON j.id=p.job_id AND j.account_id=p.account_id
  CROSS JOIN LATERAL (SELECT count(*) n,min(commercial_snapshot->>'currency') currency
    FROM tiquet_planning_outbox WHERE account_id=p.account_id AND job_id=p.job_id) o
  CROSS JOIN LATERAL (SELECT count(*) n,min(currency) currency FROM settings WHERE account_id=p.account_id) w

@@ -31,7 +31,7 @@ export async function sendTiquetPlanningClosure({
     'JOIN accounts a ON a.id=c.account_id '+
     'JOIN tiquet_planning_outbox p ON p.account_id=c.account_id AND p.job_id=c.job_id AND p.project_id=c.project_id AND p.hub_organization_id=a.hub_organization_id '+
     'JOIN jobs j ON j.id=c.job_id AND j.account_id=c.account_id '+
-    'JOIN job_payment_positions m ON m.account_id=j.account_id AND m.job_id=j.id '+
+    'JOIN job_payment_positions_v2 m ON m.account_id=j.account_id AND m.job_id=j.id '+
     'LEFT JOIN job_delivery_acceptance d ON d.job_id=j.id AND d.account_id=j.account_id '+
     'WHERE c.account_id=$1 AND c.job_id=$2 AND c.project_id=$3',
     [row.accountId,row.jobId,row.projectId])).rows[0];

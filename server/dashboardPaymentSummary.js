@@ -7,7 +7,7 @@ export async function dashboardPaymentSummary(db, accountId) {
       FROM settings WHERE account_id=$1
     ), relevant AS (
       SELECT p.*, j.status, o.commercial_snapshot
-      FROM job_payment_positions p
+      FROM job_payment_positions_v2 p
       JOIN jobs j ON j.id=p.job_id AND j.account_id=p.account_id
       LEFT JOIN tiquet_planning_outbox o ON o.account_id=p.account_id AND o.job_id=p.job_id
       WHERE p.account_id=$1

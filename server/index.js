@@ -2555,7 +2555,7 @@ app.post("/api/jobs/:id/review-deposit-policy",
 
 app.get("/api/payments/positions",authenticateToken,requireAnyPagePermission("invoices"),async(req,res)=>{
  try{
-  const rows=(await db.query("SELECT job_id,gross_minor,refund_minor,credit_minor,adjustment_revision,agreed_minor,ledger_currency,currency_conflict FROM job_payment_positions WHERE account_id=$1",[req.accountId])).rows;
+  const rows=(await db.query("SELECT job_id,gross_minor,refund_minor,credit_minor,adjustment_revision,agreed_minor,ledger_currency,currency_conflict FROM job_payment_positions_v2 WHERE account_id=$1",[req.accountId])).rows;
   res.setHeader("Cache-Control","no-store");
   return res.json(rows.map(r=>({jobId:r.job_id,...validatedPaymentPosition(r)})));
  }catch(e){return workflowErrorResponse(res,e);}

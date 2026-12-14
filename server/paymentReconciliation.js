@@ -18,7 +18,7 @@ export function validatedPaymentPosition(row){
  return settlementPosition({grossMinor:Number(row.gross_minor),refundMinor:Number(row.refund_minor),creditMinor:Number(row.credit_minor),adjustmentRevision:Number(row.adjustment_revision),agreedValueMinor:Number(row.agreed_minor)});
 }
 export async function paymentPosition(db,accountId,jobId){
- const row=(await db.query('SELECT gross_minor,refund_minor,credit_minor,adjustment_revision,agreed_minor,ledger_currency,currency_conflict FROM job_payment_positions WHERE account_id=$1 AND job_id=$2',[accountId,jobId])).rows[0];
+ const row=(await db.query('SELECT gross_minor,refund_minor,credit_minor,adjustment_revision,agreed_minor,ledger_currency,currency_conflict FROM job_payment_positions_v2 WHERE account_id=$1 AND job_id=$2',[accountId,jobId])).rows[0];
  return validatedPaymentPosition(row);
 }
 async function lockJob(tx,accountId,jobId){
