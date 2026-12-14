@@ -417,7 +417,7 @@ export async function sendHelpAcknowledgement(to, details) {
  * Deliver a genuine PDF invoice attachment. Unlike the general email helper,
  * missing SMTP is a hard failure: we must never claim an invoice was sent.
  */
-export async function sendInvoiceDocument({ to, bcc = null, companyName, number, title, amount, pdf, filename }) {
+export async function sendInvoiceDocument({ to, bcc = null, companyName, number, title, amount, pdf, filename, messageId }) {
   if (!isSmtpConfigured || !transporter) {
     logger.warn("Invoice email blocked because SMTP is not configured", { invoice: number });
     return { success: false, skipped: true, error: "SMTP not configured" };
@@ -437,10 +437,11 @@ export async function sendInvoiceDocument({ to, bcc = null, companyName, number,
   try {
     const result = await transporter.sendMail({
       from: SMTP_FROM, to, ...(bcc ? { bcc } : {}), subject, html,
+      messageId,
       attachments: [{ filename, content: pdf, contentType: "application/pdf" }],
     });
     logger.info("Invoice email accepted by SMTP", { invoice: number, messageId: result.messageId });
-    return { success: true, messageId: result.messageId };
+    return { success: true, messageId: result.messageId, accepted: result.accepted, rejected: result.rejected };
   } catch (error) {
     logger.error("Invoice email failed", { invoice: number, error: error.message });
     return { success: false, error: error.message };

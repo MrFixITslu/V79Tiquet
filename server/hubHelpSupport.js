@@ -63,9 +63,50 @@ export async function persistHubHelp(db,event,config,now=new Date().toISOString(
     return {accepted:true,requestId:event.requestId,reference,priority:'high',duplicate:false,portalUrl:portalUrlFor(portalToken),portalExpiresAt,ackTo:r.email,app:event.app};
   })();
 }
+// Rolling service evidence from actual support receipts and matching job/activity rows.
+export async function readHubHelpReport(db,config,now=Date.now()){
+ const since=new Date(now-7*86400000).toISOString(),until=new Date(now).toISOString();
+ return db.transaction(async tx=>{
+  await tx.query("SET LOCAL statement_timeout = '5s'");
+  const account=(await tx.query("SELECT id,status,hub_organization_id FROM accounts WHERE id=?",[config.accountId])).rows[0];
+  const owner=(await tx.query("SELECT role,hub_user_id FROM users WHERE id=? AND account_id=?",[config.ownerUserId,config.accountId])).rows[0];
+  if(!account||account.status!=="active"||account.hub_organization_id!==config.organizationId||owner?.role!=="Admin"||owner.hub_user_id!==config.ownerHubUserId)throw fail(503);
+  const rows=(await tx.query(
+   'SELECT r.job_id,r.created_at,j.status, EXISTS (SELECT 1 FROM activity_logs a WHERE a.job_id=r.job_id AND a.account_id=r.account_id AND a.action=? AND a."user"=?) AS smtp_accepted, '+
+   '(SELECT MIN(a.timestamp) FROM activity_logs a WHERE a.job_id=r.job_id AND a.account_id=r.account_id AND (a.action=? OR a.action LIKE ?)) AS completion_at '+
+   'FROM hub_help_support_receipts r LEFT JOIN jobs j ON j.id=r.job_id AND j.account_id=r.account_id WHERE r.account_id=? AND r.created_at>=? AND r.created_at<=? ORDER BY r.created_at LIMIT 2001',
+   ["Customer Care acknowledgement email accepted by SMTP","V79 Customer Care","Stage advanced to completed","Stage advanced to completed and auto-assigned to %",config.accountId,since,until])).rows;
+  if(rows.length>2000)throw fail(503);
+  const result={periodDays:7,generatedAt:until,receiptCount:rows.length,open:0,completedOrPaid:0,cancelled:0,missingJobs:0,smtpAccepted:0,completionEvidenceCount:0,meanHoursToRecordedCompletion:null,humanFirstResponse:null,customerConfirmedResolution:null,deliveryConfirmed:null,overdue:null};
+  let elapsed=0;
+  for(const row of rows){
+   if(row.smtp_accepted===true)result.smtpAccepted++;
+   if(!row.status){result.missingJobs++;continue;}
+   if(row.status==="cancelled"){result.cancelled++;continue;}
+   if(!["completed","paid"].includes(row.status)){result.open++;continue;}
+   result.completedOrPaid++;
+   const start=Date.parse(row.created_at),end=Date.parse(row.completion_at);
+   if(Number.isFinite(start)&&Number.isFinite(end)&&end>=start&&end<=now){result.completionEvidenceCount++;elapsed+=(end-start)/3600000;}
+  }
+  if(result.completionEvidenceCount)result.meanHoursToRecordedCompletion=Math.round(elapsed/result.completionEvidenceCount*100)/100;
+  return result;
+ })();
+}
 export function createHubHelpRouter({db,config=hubHelpConfig(),clock=Date.now,acknowledger=sendHelpAcknowledgement}){
   const router=express.Router();let active=0;
   router.use((_req,res,next)=>{res.setHeader('Cache-Control','no-store');next();});
+  router.get('/report',async(req,res)=>{
+    if(!config.enabled)return res.sendStatus(404);
+    try{
+      if(req.headers.origin||req.headers.cookie||req.headers.authorization||req.get('x-v79-service-id')!=='v79-hub-help'||req.originalUrl!==HUB_HELP_PATH+'/report')throw fail(403);
+      const timestamp=req.get('x-v79-timestamp'),signature=req.get('x-v79-signature');
+      if(!/^\d{13}$/.test(timestamp||'')||Math.abs(clock()-Number(timestamp))>300000||!/^[a-f0-9]{64}$/.test(signature||''))throw fail(401);
+      const expected=crypto.createHmac('sha256',config.secret).update(['GET',HUB_HELP_PATH+'/report',timestamp,hash('')].join('\n')).digest();
+      if(!crypto.timingSafeEqual(expected,Buffer.from(signature,'hex')))throw fail(401);
+      if(active>=4)throw fail(429);
+      active++;try{return res.json(await readHubHelpReport(db,config,clock()));}finally{active--;}
+    }catch(e){return res.sendStatus([401,403,429].includes(e.status)?e.status:503);}
+  });
   router.post('/',async(req,res)=>{
     if(!config.enabled)return res.status(404).json({error:'Not found'});
     try{
