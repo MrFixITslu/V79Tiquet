@@ -23,14 +23,14 @@ concurrency:
 
 jobs:
   verify-image:
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'review/exact-sha-image-delivery-20261213')
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'review/exact-sha-image-delivery-20261214')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
       contents: read
       packages: write
     env:
-      APPROVED_SHA: 'eef604e19c8248da86c247e453de4e30793e0953'
+      APPROVED_SHA: '0aebc658ab99550475664ed50749a9931d3fac9f'
       REQUESTED_SHA: ${{ inputs.source_sha }}
       SCANNER: ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
     steps:
