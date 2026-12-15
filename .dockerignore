@@ -16,7 +16,8 @@ uploads/*
 *.db-wal
 .env
 .env.*
-!.env.example
+# Environment examples are documentation, never build inputs.
+env.example
 backups
 .incoming.*
 .deployed_sha

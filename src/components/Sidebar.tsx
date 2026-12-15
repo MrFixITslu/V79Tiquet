@@ -74,7 +74,7 @@ export function Sidebar({
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#0A86FF] via-[#0871d4] to-[#00bdb9] p-[1px] shadow-[0_0_24px_rgba(10,134,255,.15)] shrink-0">
               <div className="w-full h-full rounded-[15px] bg-[#081727] flex items-center justify-center">
-                <img src="/vision79-tiquet-icon.svg" alt="" className="w-7 h-7" />
+                <img src="/brand/official/v1/tiquet-192.png?release=native-icons-v2" alt="" className="w-7 h-7" />
               </div>
             </div>
             <div className="min-w-0">
@@ -135,7 +135,7 @@ export function Sidebar({
             </div>
           </div>
 
-          <a href="https://hub.v79sl.com" className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-[#0A86FF]/30 bg-[#0A86FF]/10 hover:bg-[#0A86FF]/18 text-xs font-bold text-[#74d0ff] transition-colors">
+          <a href="/api/platform/start" className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-[#0A86FF]/30 bg-[#0A86FF]/10 hover:bg-[#0A86FF]/18 text-xs font-bold text-[#74d0ff] transition-colors">
             <ArrowLeft className="w-3.5 h-3.5" />
             Back to Vision79 Hub
           </a>
@@ -145,7 +145,7 @@ export function Sidebar({
           </button>
 
           <div className="pt-1 text-center text-[8px] text-slate-700 flex items-center justify-center gap-1">
-            <Sparkles className="w-2.5 h-2.5" /> V79 Digital · From Idea to Advantage
+            <Sparkles className="w-2.5 h-2.5" /> V79 Digital · From Vision to Value
           </div>
         </div>
       </aside>

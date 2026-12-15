@@ -1,4 +1,4 @@
-ARG NODE_BASE=node:20-alpine
+ARG NODE_BASE=node@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c
 # ─────────────────────────────────────────────────────────────────────────────
 # Stage 1 — Build the React/Vite frontend
 # ─────────────────────────────────────────────────────────────────────────────
@@ -10,8 +10,8 @@ WORKDIR /app
 # prebuilt binary matches this platform.
 RUN apk add --no-cache python3 make g++
 
-COPY package.json package-lock.json* ./
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 
 COPY . .
 RUN npm run build
@@ -31,17 +31,21 @@ RUN npm run build
 # Pointing NPM at 8080 (nothing listens there) causes a 502 Bad Gateway.
 # ─────────────────────────────────────────────────────────────────────────────
 FROM ${NODE_BASE} AS production
+ARG V79_SOURCE_COMMIT=unknown
+LABEL org.opencontainers.image.revision=$V79_SOURCE_COMMIT
 
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+RUN addgroup -S -g 101 appgroup && adduser -S -u 100 -G appgroup appuser
 
 WORKDIR /app
 
-COPY package.json package-lock.json* ./
+COPY package.json package-lock.json ./
 
-RUN apk add --no-cache python3 make g++ && \
-    npm install --omit=dev && \
+RUN apk upgrade --no-cache && apk add --no-cache python3 make g++ && \
+    npm ci --omit=dev --no-audit --no-fund && \
     apk del python3 make g++ && \
-    rm -rf /root/.npm /root/.node-gyp
+    rm -rf /root/.npm /root/.node-gyp /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-v1.22.22 && \
+    rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg && \
+    test ! -d node_modules/vite && test ! -d node_modules/esbuild
 
 COPY server/ ./server/
 COPY scripts/ ./scripts/
@@ -51,6 +55,7 @@ COPY --from=builder /app/dist ./dist
 # file, /app/uploads holds uploaded job/client files.
 RUN mkdir -p data uploads logs && chown appuser:appgroup data uploads logs
 
+ENV NODE_ENV=production
 USER appuser
 
 EXPOSE 3050

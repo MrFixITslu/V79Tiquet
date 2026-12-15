@@ -20,3 +20,11 @@ test("unknown tabs and invalid ticket IDs fail closed", () => {
   assert.equal(readTiquetJobId("?job=a%0Ab"), null);
   assert.equal(tiquetNavigationPath("https://tiquet.v79sl.com/?tab=jobs&job=xyz", "dashboard"), "/");
 });
+
+test("explicit Hub return uses managed environment-aware route and clean launch defaults", async () => {
+  const {readFileSync}=await import("node:fs");
+  const source=readFileSync(new URL("../src/components/Sidebar.tsx",import.meta.url),"utf8");
+  assert.ok(source.includes('href="/api/platform/start"'));
+  assert.equal(readTiquetTab(""),"dashboard");
+  assert.equal(readTiquetJobId(""),null);
+});

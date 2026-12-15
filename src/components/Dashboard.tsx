@@ -25,27 +25,32 @@ import {
 import { D3PieChartWidget } from "./D3PieChartWidget";
 import { api } from "../api";
 import { formatMoney } from "../currency";
+import { dashboardDisplayAmount } from "../dashboardCurrency.js";
 
 type PaymentSummary = {
   received: number;
   count: number;
   outstandingInvoices: number;
+  currency: "XCD" | "USD" | null;
 };
 
-export function Dashboard({ jobs, currency = "USD" }: { jobs: Job[]; currency?: string }) {
-  const [payments, setPayments] = useState<PaymentSummary>({
-    received: 0,
-    count: 0,
-    outstandingInvoices: 0,
-  });
+export function Dashboard({ jobs }: { jobs: Job[]; currency?: string }) {
+  const [payments, setPayments] = useState<PaymentSummary|null>(null);
+  const [displayCurrency, setDisplayCurrency] = useState<"XCD"|"USD">("XCD");
 
   useEffect(() => {
+    let active=true;
+    setPayments(null);
     api.get<PaymentSummary>("/payments/summary")
-      .then(setPayments)
-      .catch(() => {
-        // The dashboard remains usable if the financial summary is temporarily unavailable.
-      });
+      .then(value=>{if(active)setPayments(value);})
+      .catch(()=>{if(active)setPayments(null);});
+    return ()=>{active=false;};
   }, [jobs]);
+
+  const displayMoney=(value:number|undefined)=>{
+    const amount=dashboardDisplayAmount(value,payments?.currency,displayCurrency);
+    return amount===null?"Unavailable":formatMoney(amount,displayCurrency,{minimumFractionDigits:2,maximumFractionDigits:2});
+  };
 
   const activeJobs = jobs.filter(
     (job) => ["request", "estimation", "in-progress", "review", "invoiced"].includes(job.status)
@@ -96,7 +101,20 @@ export function Dashboard({ jobs, currency = "USD" }: { jobs: Job[]; currency?: 
           <p className="text-slate-400 text-sm mt-1">Work requiring attention, invoice exposure and confirmed cash across this workspace.</p>
         </div>
         <div className="text-xs text-slate-400">
-          {jobs.length} total jobs · {payments.count} recorded payments
+          {jobs.length} total jobs · {payments?.count ?? "Unavailable"} recorded payments
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-xs text-slate-400">
+          <p>Display currency only · EC$2.70 = US$1 · invoices and payments unchanged</p>
+          {payments && !payments.currency && <p role="status">Currency requires reconciliation; financial totals unavailable.</p>}
+        </div>
+        <div role="group" aria-label="Dashboard display currency" className="flex gap-2">
+          {(["XCD","USD"] as const).map(c=><button type="button" key={c} aria-pressed={displayCurrency===c}
+            onClick={()=>setDisplayCurrency(c)} className={"rounded-lg border px-3 py-2 text-sm "+(displayCurrency===c?"border-sky-400 bg-sky-600 text-white":"border-slate-600 text-slate-300")}>
+            {c==="XCD"?"EC$ XCD":"US$ USD"}
+          </button>)}
         </div>
       </div>
 
@@ -116,13 +134,13 @@ export function Dashboard({ jobs, currency = "USD" }: { jobs: Job[]; currency?: 
         />
         <KpiCard
           label="Outstanding Invoices"
-          value={formatMoney(payments.outstandingInvoices, currency)}
+          value={displayMoney(payments?.outstandingInvoices)}
           helper={`${pendingInvoicedJobs.length} invoice${pendingInvoicedJobs.length === 1 ? "" : "s"} awaiting settlement`}
           icon={<FileText className="w-5 h-5" />}
         />
         <KpiCard
           label="Cash Collected"
-          value={formatMoney(payments.received, currency)}
+          value={displayMoney(payments?.received)}
           helper="Confirmed payment ledger only"
           icon={<DollarSign className="w-5 h-5" />}
           emphasis="positive"

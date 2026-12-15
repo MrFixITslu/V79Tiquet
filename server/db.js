@@ -241,6 +241,10 @@ export async function initDb() {
     const schemaSql = fs.readFileSync(schemaPath, 'utf8');
     await poolInstance.query(schemaSql);
   }
+  if (process.env.V79_PRIVATE_PRICING_SECRET) {
+    const pricingSchema = fs.readFileSync(path.resolve('server/internal-labour-rates.sql'), 'utf8');
+    await poolInstance.query(pricingSchema);
+  }
 
   // 2. Check if SQLite data needs to be migrated — this MUST run before we
   // touch the `accounts` table ourselves (see step 3 below). This app's

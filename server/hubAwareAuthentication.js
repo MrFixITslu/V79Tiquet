@@ -3,7 +3,8 @@ import { isSignedSessionRevoked } from "./tokenRevocation.js";
 
 // The same production Tiquet authentication middleware, dependency-injected
 // for staging JWT and signed entitlement integration testing.
-export function createTiquetAuthentication({ jwt, jwtSecret, db, checkHubSubscription = null }) {
+export function createTiquetAuthentication({ jwt, jwtSecret, db, checkHubSubscription = null, checkHubSession = null }) {
+  if (checkHubSession && !checkHubSubscription) throw new Error("Hub session binding requires entitlement verification");
   return function authenticateToken(req, res, next) {
     const authHeader = req.headers.authorization || "";
     const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
@@ -73,8 +74,20 @@ export function createTiquetAuthentication({ jwt, jwtSecret, db, checkHubSubscri
               error: "V79 Hub subscription is inactive or unavailable.",
               code: "HUB_ENTITLEMENT_REVOKED",
             });
+            if (checkHubSession) {
+              const lineage = user.hub_session_id;
+              if (typeof lineage !== "string" || !/^[a-f0-9]{64}$/.test(lineage) ||
+                  await checkHubSession({hubSessionId:lineage,organizationId:account.hub_organization_id,scopedUserId:liveUser.hub_user_id}) !== true) {
+                return res.status(401).json({error:"Hub session expired or unavailable. Sign in again through Hub.",code:"HUB_SESSION_EXPIRED"});
+              }
+            }
           }
         }
+        const expectedAccount=req.headers["x-v79-expected-account"];
+        const expectedUser=req.headers["x-v79-expected-user"];
+        if((expectedAccount!==undefined||expectedUser!==undefined)&&
+          (expectedAccount!==user.account_id||expectedUser!==user.id))
+          return res.status(409).json({error:"Workspace changed; sign in again.",code:"WORKSPACE_CHANGED"});
         req.user = user;
         req.accountId = user.account_id;
         return next();

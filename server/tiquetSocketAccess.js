@@ -3,8 +3,9 @@ import { isTokenFingerprintRevoked } from "./tokenRevocation.js";
 
 // Authenticate each staff WebSocket beyond its initial JWT/job check.
 // Customer portal links follow separate secureToken access rules.
-export async function authorizeTiquetStaffSocket({ decoded, db, checkHubSubscription }) {
+export async function authorizeTiquetStaffSocket({ decoded, db, checkHubSubscription, checkHubSession = null }) {
   const deny = { allowed: false };
+  if (checkHubSession && !checkHubSubscription) return deny;
   if (!decoded?.id || !decoded?.account_id ||
       !Number.isFinite(Number(decoded.exp)) || Number(decoded.exp) <= Date.now()/1000) return deny;
   try {
@@ -33,10 +34,14 @@ export async function authorizeTiquetStaffSocket({ decoded, db, checkHubSubscrip
         scopedUserId: user.hub_user_id,
       };
       if (!(await checkHubSubscription(hubIdentity))) return deny;
+      if (checkHubSession && (typeof decoded.hub_session_id !== "string" ||
+          !/^[a-f0-9]{64}$/.test(decoded.hub_session_id) ||
+          await checkHubSession({...hubIdentity,hubSessionId:decoded.hub_session_id}) !== true)) return deny;
     }
     return {
       allowed: true,
       hubIdentity,
+      ...(checkHubSession ? {hubSessionId:decoded.hub_session_id} : {}),
       // Store immutable signed-session scope, not bearer token or raw credentials.
       sessionIdentity: { userId: String(decoded.id), accountId: String(decoded.account_id) },
       jwtExpiresAt: Number(decoded.exp) * 1000,
@@ -44,8 +49,9 @@ export async function authorizeTiquetStaffSocket({ decoded, db, checkHubSubscrip
   } catch { return deny; }
 }
 
-export async function revalidateTiquetStaffSocket(socket, checkHubSubscription, now = Date.now(), db = null) {
+export async function revalidateTiquetStaffSocket(socket, checkHubSubscription, now = Date.now(), db = null, checkHubSession = null) {
   if (socket.role !== "staff") return true;
+  if (checkHubSession && (!checkHubSubscription || !socket.hubIdentity || typeof socket.hubSessionId !== "string" || !/^[a-f0-9]{64}$/.test(socket.hubSessionId))) return false;
   if (!Number.isFinite(socket.jwtExpiresAt) || now >= socket.jwtExpiresAt) return false;
 
   // Existing staff sockets bypass Express HTTP authentication. Recheck the
@@ -73,7 +79,8 @@ export async function revalidateTiquetStaffSocket(socket, checkHubSubscription, 
       if (String(account.hub_organization_id || "") !== String(socket.hubIdentity.organizationId)
         || String(user.hub_user_id || "") !== String(socket.hubIdentity.scopedUserId)) return false;
       if (!checkHubSubscription) return false;
-      return await checkHubSubscription(socket.hubIdentity) === true;
+      if (await checkHubSubscription(socket.hubIdentity) !== true) return false;
+      return !checkHubSession || await checkHubSession({...socket.hubIdentity,hubSessionId:socket.hubSessionId}) === true;
     }
     // A legacy (non-Hub-linked) staff session is governed by local state.
     // Customer beta still requires Hub-managed login only.
