@@ -24,7 +24,8 @@ const pool=new Pool({connectionString:process.env.DATABASE_URL,max:8,connectionT
    [jobId,new Date().toISOString(),accountId]);
   await pool.query("INSERT INTO tiquet_planning_outbox(account_id,job_id,event_id,approved_at,status,project_id,commercial_snapshot) VALUES($1,$2,$3,$4,'sent',$5,$6::jsonb)",
    [accountId,jobId,planningEventId,new Date().toISOString(),projectId,JSON.stringify({currency:'XCD',agreedValueMinor:50000,depositPolicy:'waived',depositMinor:0})]);
-  const {default:db}=await import('../server/db.js');
+  const {default:db,ensureDbReady}=await import('../server/db.js');
+  await ensureDbReady();
   const {queueTiquetFinanceReviewEvent}=await import('../server/tiquetFinanceReviewGateway.js');
   const {resolveTiquetFinanceReview}=await import('../server/paymentReconciliation.js');
   const queueOne=()=>db.transaction(tx=>queueTiquetFinanceReviewEvent(tx,{accountId,jobId,status:'review_required',reason:'Concurrent synthetic deposit review',actor:ownerId}));
