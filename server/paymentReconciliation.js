@@ -152,5 +152,5 @@ export async function resolveTiquetFinanceReview(db,{accountId,jobId,actor,evide
    reason:'Finance review resolved: '+reason.trim()+'; evidence: '+evidenceReference.trim(),actor,now});
   await audit(tx,accountId,jobId,actor,'Finance review resolved with evidence '+evidenceReference.trim(),now);
   return {status:'resolved',duplicate:false,position};
- });
+ })();
 }
