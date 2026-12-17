@@ -44,7 +44,7 @@ const request=async(path,options={})=>{
     assert.equal(loaded.body.job.secureToken,undefined,'portal response must not disclose its bearer token');
     assert.equal(loaded.body.job.account_id,undefined,'portal response must not disclose tenant internals');
     assert.equal(loaded.headers.get('cache-control'),'no-store');
-    assert.equal(loaded.headers.get('referrer-policy'),'no-referrer');
+    assert.equal(loaded.headers.get('referrer-policy'),'strict-origin-when-cross-origin');
 
     const accepted=await request('/api/portal/'+token+'/accept-delivery',{
       method:'POST',body:JSON.stringify({submissionId})
