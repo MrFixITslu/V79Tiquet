@@ -1,6 +1,7 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {moneyMinor} from './jobCommercialLifecycle.js';
 import {assertLinkedFinanceOwner} from './financeOwner.js';
+import {queueTiquetFinanceReviewEvent} from './tiquetFinanceReviewGateway.js';
 
 const bad=(message,code='PAYMENT_RECONCILIATION',status=409)=>{throw Object.assign(Error(message),{code,status,statusCode:status})};
 const text=(v,max=180)=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
@@ -116,8 +117,40 @@ export async function approvePaymentAdjustment(db,{accountId,jobId,actor,adjustm
   }else if(!job.invoiceSentAt||value>position.invoiceMinor)bad('Credit note exceeds issued invoice balance');
   await tx.query("UPDATE payment_adjustments SET state='approved',approved_by=$2,approved_at=$3 WHERE id=$1 AND state='pending'",[row.id,actor,now]);
   const next=await paymentPosition(tx,accountId,jobId);
-  if(job.depositPolicy==='twenty_percent')await tx.prepare('UPDATE jobs SET depositPaid=? WHERE id=? AND account_id=?').run(next.paidMinor>=Math.round(moneyMinor(Number(job.amount))/5)?1:0,jobId,accountId);
+  const depositPolicy=job.depositpolicy??job.depositPolicy;
+  if(depositPolicy==='twenty_percent')await tx.query('UPDATE jobs SET depositpaid=$1 WHERE id=$2 AND account_id=$3',[next.paidMinor>=Math.round(moneyMinor(Number(job.amount))/5),jobId,accountId]);
+  if(depositPolicy==='twenty_percent'&&next.paidMinor<Math.round(moneyMinor(Number(job.amount))/5)){
+   const planning=(await tx.query("SELECT status,project_id FROM tiquet_planning_outbox WHERE account_id=$1 AND job_id=$2 FOR UPDATE",[accountId,jobId])).rows[0];
+   if(planning&&['sent','sending','retry'].includes(planning.status)){
+    const reviewReason=planning.status==='sent'
+     ?'Approved adjustment reduced the qualifying deposit below policy after FFPRO project activation.'
+     :'Approved adjustment reduced the qualifying deposit below policy while FFPRO delivery was in flight or uncertain.';
+    const review=await queueTiquetFinanceReviewEvent(tx,{accountId,jobId,status:'review_required',reason:reviewReason,actor,now});
+    if(!review.duplicate)await audit(tx,accountId,jobId,actor,'Finance review required: '+reviewReason,now);
+   }
+  }
   await audit(tx,accountId,jobId,actor,'Adjustment approved: '+row.kind+' '+row.id,now);
   return {adjustmentId,state:'approved',position:next};
  })();
+}
+
+export async function resolveTiquetFinanceReview(db,{accountId,jobId,actor,evidenceReference,reason,now=new Date().toISOString()}){
+ if(!text(evidenceReference,180)||!text(reason,250))bad('Resolution evidence and reason are required','INVALID_FINANCE_REVIEW_RESOLUTION',422);
+ return db.transaction(async tx=>{
+  const job=await lockJob(tx,accountId,jobId);
+  await assertLinkedFinanceOwner(tx,accountId,actor);
+  const current=(await tx.query('SELECT financereviewstatus AS "financeReviewStatus",depositpolicy AS "depositPolicy",amount FROM jobs WHERE id=$1 AND account_id=$2',[jobId,accountId])).rows[0];
+  if(!current)bad('Job unavailable','JOB_NOT_FOUND',404);
+  if(current.financeReviewStatus==='resolved')return {status:'resolved',duplicate:true};
+  if(current.financeReviewStatus!=='review_required')bad('No active financial review exists','FINANCE_REVIEW_NOT_ACTIVE');
+  const position=await paymentPosition(tx,accountId,jobId);
+  if(current.depositPolicy==='twenty_percent'&&position.paidMinor<Math.round(moneyMinor(Number(current.amount))/5))
+   bad('The qualifying deposit shortfall must be corrected before resolving the hold','DEPOSIT_SHORTFALL');
+  if(!['twenty_percent','waived'].includes(current.depositPolicy))
+   bad('A qualifying deposit policy must be recorded before resolving the hold','DEPOSIT_POLICY_REQUIRED');
+  await queueTiquetFinanceReviewEvent(tx,{accountId,jobId,status:'resolved',
+   reason:'Finance review resolved: '+reason.trim()+'; evidence: '+evidenceReference.trim(),actor,now});
+  await audit(tx,accountId,jobId,actor,'Finance review resolved with evidence '+evidenceReference.trim(),now);
+  return {status:'resolved',duplicate:false,position};
+ });
 }

@@ -91,6 +91,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_intake_event ON jobs(intakeEventId) W
 -- Legacy jobs retain their existing 30% deposit until a reviewer selects an
 -- explicit new policy for an FFPRO-linked service project.
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS depositPolicy TEXT;
+-- Versioned finance-review hold state. Additive; existing commercial/payment
+-- contracts and all legacy views remain unchanged.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS financeReviewStatus TEXT NOT NULL DEFAULT 'clear';
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS financeReviewRevision INTEGER NOT NULL DEFAULT 0;
+DO $$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='jobs_finance_review_status_valid') THEN
+  ALTER TABLE jobs ADD CONSTRAINT jobs_finance_review_status_valid
+   CHECK (financeReviewStatus IN ('clear','review_required','resolved'));
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='jobs_finance_review_revision_valid') THEN
+  ALTER TABLE jobs ADD CONSTRAINT jobs_finance_review_revision_valid CHECK (financeReviewRevision>=0);
+ END IF;
+END $$;
+
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='jobs_deposit_policy_valid') THEN
@@ -120,6 +135,27 @@ CREATE TABLE IF NOT EXISTS tiquet_planning_outbox (
 );
 CREATE INDEX IF NOT EXISTS idx_tiquet_plan_delivery
  ON tiquet_planning_outbox(status,next_attempt_at);
+
+-- Signed, ordered Tiquet -> FFPRO finance-review status/resolution events.
+CREATE TABLE IF NOT EXISTS tiquet_finance_review_outbox (
+ event_id TEXT PRIMARY KEY,
+ account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+ job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+ organization_id TEXT NOT NULL,
+ project_id TEXT,
+ revision INTEGER NOT NULL CHECK(revision>0),
+ review_status TEXT NOT NULL CHECK(review_status IN ('review_required','resolved')),
+ delivery_status TEXT NOT NULL DEFAULT 'pending'
+  CHECK(delivery_status IN ('pending','sending','retry','sent','permanent')),
+ reason TEXT NOT NULL, actor TEXT NOT NULL, occurred_at TIMESTAMPTZ NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts>=0),
+ next_attempt_at TIMESTAMPTZ, lease_until TIMESTAMPTZ,
+ delivered_at TIMESTAMPTZ, last_error TEXT,
+ UNIQUE(account_id,job_id,revision)
+);
+CREATE INDEX IF NOT EXISTS idx_tiquet_finance_review_delivery
+ ON tiquet_finance_review_outbox(delivery_status,next_attempt_at);
+
 
 -- Durable close request; created atomically on Review -> Invoiced.
 CREATE TABLE IF NOT EXISTS tiquet_planning_closure_outbox (

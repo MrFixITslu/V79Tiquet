@@ -5,7 +5,7 @@ import { validEmployeeHourlyRatePatch } from "./employeeRateValidation.mjs";
 import { dashboardPaymentSummary } from './dashboardPaymentSummary.js';
 import {dispatchApprovedInvoice,invoiceDispatchStatus,reconcileInvoiceDispatch} from "./invoiceDispatch.js";
 import {mountSupportInbox,supportInboxConfig} from "./supportInboxNotice.mjs";
-import {validatedPaymentPosition,paymentPosition,currencyFor,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
+import {validatedPaymentPosition,paymentPosition,currencyFor,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment,resolveTiquetFinanceReview} from "./paymentReconciliation.js";
 import {startTiquetDashboard} from "./tiquet-dashboard-outbox.mjs";
 import { isApprovedWebsiteConversion, isVersionedApprovedConversion } from "./websiteIntakeContract.js";
 import {manualMarketingReference,claimMarketingHandoff,manualHandoffFingerprint} from "./marketingHandoff.js";
@@ -58,6 +58,7 @@ import {queueTiquetPlanningApproval} from "./tiquetPlanningOutbox.js";
 import {sweepCommercialStages} from "./jobCommercialSync.js";
 import {saveMaterialPlan,queueApprovedMaterialPlan,materialStatus,queueMaterialAction,assertMaterialsResolved,posJobRequest,sweepJobStock,sweepMaterialCosts} from "./jobMaterials.js";
 import {sweepTiquetPlanning} from "./tiquetPlanningSweep.js";
+import {sweepTiquetFinanceReview} from "./tiquetFinanceReviewGateway.js";
 import {queueTiquetPlanningClosure,sweepTiquetPlanningClosure} from "./tiquetPlanningClosure.js";
 import {proxyPlanningFiles,PlanningFileProxyError} from "./tiquetPlanningFilesProxy.js";
 import {depositTerms,setReviewDepositPolicy,DepositPolicyError} from "./tiquetDepositPolicy.js";
@@ -1352,6 +1353,13 @@ setInterval(async () => {
 }, 60 * 1000);
 
 setInterval(() => {
+  sweepTiquetFinanceReview({db,baseUrl:process.env.FFPRO_PLANNING_GATEWAY_URL,
+    secret:process.env.FFPRO_PLANNING_GATEWAY_SECRET}).catch(error=>logger.warn("[Tiquet Finance Review] Delivery sweep failed",{
+      code:error?.code||error?.name||"unknown"
+    }));
+},60*1000).unref();
+
+setInterval(() => {
   sweepTiquetPlanningClosure({
     db,
     baseUrl:process.env.FFPRO_PLANNING_GATEWAY_URL,
@@ -2576,6 +2584,13 @@ app.post("/api/jobs/:id/payment-adjustments",authenticateToken,requireAdmin,asyn
 app.post("/api/jobs/:id/payment-adjustments/:adjustmentId/approve",authenticateToken,requireAdmin,async(req,res)=>{
  try{return res.json(await approvePaymentAdjustment(db,{accountId:req.accountId,jobId:req.params.id,actor:req.user.id,adjustmentId:req.params.adjustmentId,expectedFingerprint:req.body?.fingerprint}));}
  catch(e){return workflowErrorResponse(res,e);}
+});
+app.post("/api/jobs/:id/finance-review/resolve",authenticateToken,requireAdmin,async(req,res)=>{
+ try{
+  const result=await resolveTiquetFinanceReview(db,{accountId:req.accountId,jobId:req.params.id,
+   actor:req.user.id,evidenceReference:req.body?.evidenceReference,reason:req.body?.reason});
+  return res.json(result);
+ }catch(error){return workflowErrorResponse(res,error);}
 });
 
 app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"), async (req, res) => {

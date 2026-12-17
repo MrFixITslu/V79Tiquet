@@ -107,6 +107,8 @@ const CAMEL_MAP = {
   stripecustomerid: 'stripeCustomerId',
   huborganizationid: 'hubOrganizationId',
   depositpolicy: 'depositPolicy',
+  financereviewstatus: 'financeReviewStatus',
+  financereviewrevision: 'financeReviewRevision',
   hubuserid: 'hubUserId'
 };
 
