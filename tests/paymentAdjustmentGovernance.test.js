@@ -24,6 +24,13 @@ test('project review is audit logged without silently closing FFPRO project',()=
  assert.doesNotMatch(approval,/UPDATE tiquet_planning_outbox SET status='permanent'/);
 });
 
+test('payment adjustment and finance-review transaction callbacks are executed',()=>{
+ const proposal=service.slice(service.indexOf('export async function proposePaymentAdjustment'),service.indexOf('export async function approvePaymentAdjustment'));
+ const approval=service.slice(service.indexOf('export async function approvePaymentAdjustment'),service.indexOf('export async function resolveTiquetFinanceReview'));
+ const resolution=service.slice(service.indexOf('export async function resolveTiquetFinanceReview'));
+ for(const operation of [proposal,approval,resolution])assert.match(operation,/\\}\\)\\(\\);\\s*\\}\\s*$/);
+});
+
 test('finance review resolution is linked-owner only, requires evidence and restores qualifying deposit first',()=>{
  const resolution=service.slice(service.indexOf('export async function resolveTiquetFinanceReview'));
  assert.match(resolution,/assertLinkedFinanceOwner/);
