@@ -249,7 +249,7 @@ async function memberRequest(pathname, token, { method = "GET", body } = {}) {
     const audit=await lifecycleRead.query("SELECT action,\"user\" FROM activity_logs WHERE account_id=$1 AND job_id=$2 AND action LIKE 'Stage advanced to in-progress%'",[manager.accountId,lifecycleJobId]);
     assert.equal(audit.rowCount,1,"one lifecycle audit event is written");
     assert.match(audit.rows[0].action,/Stage advanced to in-progress/);
-    assert.equal(audit.rows[0].user,email,"manual stage transition records the authenticated staff actor");
+    assert.equal(audit.rows[0].user,managerEmail,"manual stage transition records the authenticated staff actor");
   }finally{await lifecycleRead.end();}
   console.log("Synthetic FFPRO lifecycle timer, assignment and audit preservation: PASS");
 
