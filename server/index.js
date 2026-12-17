@@ -1,5 +1,6 @@
 import {moneyMinor} from "./jobCommercialLifecycle.js";
-import {paymentPosition} from "./paymentReconciliation.js";
+import {paymentPosition,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
+import {assertLinkedFinanceOwner} from "./financeOwner.js";
 import { isApprovedWebsiteConversion } from "./websiteIntakeContract.js";
 import { createTiquetAuthentication } from "./hubAwareAuthentication.js";
 import { invoiceReference, invoiceRecipient, validateInvoice, renderInvoicePdf } from "./invoiceDocuments.js";
@@ -2609,6 +2610,36 @@ app.post("/api/jobs/:id/review-deposit-policy",
     });
     return res.status(503).json({error:"Deposit terms temporarily unavailable."});
   }
+});
+
+// Financial adjustments are evidence records, not refund-provider instructions.
+app.get("/api/jobs/:id/payment-adjustments",authenticateToken,requireAdmin,async(req,res)=>{
+  try{
+    const result=await db.transaction(async tx=>{
+      await assertLinkedFinanceOwner(tx,req.accountId,req.user.id);
+      const position=await paymentPosition(tx,req.accountId,req.params.id);
+      const adjustments=await tx.prepare("SELECT id,kind,payment_id,amount_minor,currency,evidence_reference,reason,fingerprint,state,proposed_by,proposed_at,approved_by,approved_at FROM payment_adjustments WHERE account_id=? AND job_id=? ORDER BY proposed_at,id").all(req.accountId,req.params.id);
+      return {position,adjustments};
+    })();
+    res.setHeader("Cache-Control","no-store");
+    return res.json(result);
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+app.post("/api/jobs/:id/payment-adjustments",authenticateToken,requireAdmin,async(req,res)=>{
+  try{
+    const b=req.body||{};
+    return res.status(201).json(await proposePaymentAdjustment(db,{accountId:req.accountId,
+      jobId:req.params.id,actor:req.user.id,requestId:b.requestId,kind:b.kind,
+      paymentId:b.paymentId??null,amountMinor:b.amountMinor,currency:b.currency,
+      evidenceReference:b.evidenceReference,reason:b.reason}));
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+app.post("/api/jobs/:id/payment-adjustments/:adjustmentId/approve",authenticateToken,requireAdmin,async(req,res)=>{
+  try{
+    return res.json(await approvePaymentAdjustment(db,{accountId:req.accountId,
+      jobId:req.params.id,actor:req.user.id,adjustmentId:req.params.adjustmentId,
+      expectedFingerprint:req.body?.fingerprint}));
+  }catch(error){return workflowErrorResponse(res,error);}
 });
 
 app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"), async (req, res) => {

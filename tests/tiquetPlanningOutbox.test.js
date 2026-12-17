@@ -42,7 +42,7 @@ test('Planning payload always requires a Hub organisation and client-approved qu
 test('Unprovisioned organisation retries without making an external request',async()=>{
   let called=0;
   const db={query:async(sql)=>{
-    if(sql.includes('FROM jobs'))return {rows:[{id:'j1',title:'ICT',client:'Client'}]};
+    if(sql.includes('FROM jobs'))return {rows:[{id:'j1',title:'ICT',client:'Client',status:'request',quoteApproved:1,depositPolicy:'waived'}]};
     return {rows:[{hub_organization_id:null}]};
   }};
   const result=await deliverPlanningApproval({db,row:{accountId:'a1',jobId:'j1'},secret:'x'.repeat(40),
@@ -54,7 +54,7 @@ test('Unprovisioned organisation retries without making an external request',asy
 test('Handoff sends only the configured service endpoint with separate secret',async()=>{
   let called;
   const db={query:async(sql)=>sql.includes('FROM jobs')
-    ?{rows:[{id:'j1',title:'ICT',client:'SME'}]}
+    ?{rows:[{id:'j1',title:'ICT',client:'SME',status:'request',quoteApproved:1,depositPolicy:'twenty_percent',depositPaid:1}]}
     :{rows:[{hub_organization_id:'org-verified'}]}};
   const result=await deliverPlanningApproval({db,
     row:{accountId:'a1',jobId:'j1',eventId:'tiquet-plan-123456789',approvedAt:new Date().toISOString()},
@@ -86,4 +86,16 @@ test('Approval without a scoped job or verified quote never inserts the outbox e
     assert.ok(calls.length===1||calls.length===2);assert.match(calls[0],/^SELECT/);
      assert.ok(calls.every(sql=>!sql.startsWith('INSERT')));
   }
+});
+
+test('Changed eligibility prevents queued FFPRO handoff without calling the gateway',async()=>{
+ const valid={id:'j1',title:'ICT',client:'SME',status:'request',quoteApproved:1,depositPolicy:'twenty_percent',depositPaid:1};
+ for(const changed of [{depositPaid:0},{quoteApproved:0},{financeReviewStatus:'review_required'},{status:'cancelled'}]){
+  let called=0;
+  const db={query:async(sql)=>({rows:sql.includes('FROM jobs')?[{...valid,...changed}]:[{hub_organization_id:'org-verified'}]})};
+  const result=await deliverPlanningApproval({db,row:{accountId:'a1',jobId:'j1'},secret:'x'.repeat(40),
+    baseUrl:'https://ffpro.example.test',fetchImpl:async()=>{called++;throw Error('must not send')}});
+  assert.equal(result.kind,changed.status==='cancelled'?'permanent':'retry');
+  assert.equal(called,0);
+ }
 });

@@ -113,10 +113,12 @@ export async function approvePaymentAdjustment(db,{accountId,jobId,actor,adjustm
    const depositSatisfied=next.paidMinor>=Math.round(moneyMinor(Number(job.amount))/5);
    await tx.prepare('UPDATE jobs SET depositPaid=? WHERE id=? AND account_id=?').run(depositSatisfied?1:0,jobId,accountId);
    if(!depositSatisfied){
-    const sent=(await tx.query("SELECT project_id FROM tiquet_planning_outbox WHERE account_id=$1 AND job_id=$2 AND status='sent' AND project_id IS NOT NULL FOR UPDATE",[accountId,jobId])).rows[0];
+    const sent=(await tx.query("SELECT project_id,status FROM tiquet_planning_outbox WHERE account_id=$1 AND job_id=$2 AND ((status='sent' AND project_id IS NOT NULL) OR status='sending' OR (status='retry' AND attempts>0)) FOR UPDATE",[accountId,jobId])).rows[0];
     if(sent){
      await tx.query("UPDATE jobs SET financeReviewStatus='review_required' WHERE id=$1 AND account_id=$2",[jobId,accountId]);
-     await audit(tx,accountId,jobId,actor,'Finance review required: approved adjustment reduced deposit below policy after FFPRO activation; project '+sent.project_id,now);
+     await audit(tx,accountId,jobId,actor,sent.status==='sent'
+       ?'Finance review required: approved adjustment reduced deposit below policy after FFPRO activation; project '+sent.project_id
+       :'Finance review required: approved adjustment reduced deposit below policy while FFPRO delivery was in flight or uncertain',now);
      projectReviewRequired=true;
     }
    }

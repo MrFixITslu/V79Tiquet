@@ -54,11 +54,15 @@ export async function queueTiquetPlanningApproval(tx,{jobId,accountId,approvedAt
 export async function deliverPlanningApproval({db,fetchImpl=fetch,baseUrl,secret,row}) {
   if(!baseUrl||!secret||secret.length<32)return {kind:'disabled'};
   if(!/^https:\/\//.test(baseUrl))return {kind:'disabled'};
-  const job=(await db.query('SELECT id,title,client FROM jobs WHERE id=$1 AND account_id=$2',
+  const job=(await db.query('SELECT id,title,client,status,quoteApproved AS "quoteApproved",depositPolicy AS "depositPolicy",depositPaid AS "depositPaid",financeReviewStatus AS "financeReviewStatus" FROM jobs WHERE id=$1 AND account_id=$2',
     [row.jobId,row.accountId])).rows[0];
   const account=(await db.query('SELECT hub_organization_id FROM accounts WHERE id=$1',
     [row.accountId])).rows[0];
   if(!job)return {kind:'permanent',reason:'Ticket missing'};
+  if(job.status==='cancelled')return {kind:'permanent',reason:'Ticket cancelled'};
+  if(job.financeReviewStatus==='review_required'||!job.quoteApproved||
+      !(job.depositPolicy==='waived'||(job.depositPolicy==='twenty_percent'&&job.depositPaid)))
+    return {kind:'retry',reason:'Commercial approval or deposit requires reconciliation'};
   if(!account?.hub_organization_id)return {kind:'retry',reason:'Hub organisation not provisioned'};
   const payload=planningApprovalPayload(row,job,account.hub_organization_id);
   const response=await fetchImpl(baseUrl.replace(/\/$/,'')+

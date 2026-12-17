@@ -182,6 +182,28 @@ async function memberRequest(pathname, token, { method = "GET", body } = {}) {
   assert.equal(Number(depositJob.depositPaid),1);
   assert.equal(depositJob.status,"request","deposit does not bypass FFPRO acknowledgement");
   console.log("Synthetic partial, duplicate and qualifying deposit: PASS");
+  const adjustmentPath="/api/jobs/"+quoteJobId+"/payment-adjustments";
+  const adjustmentBody={requestId:crypto.randomUUID(),kind:"refund",paymentId:partialPayload.payment.id,
+    amountMinor:100,currency:"XCD",evidenceReference:"SYNTHETIC-CI-REFUND",reason:"Synthetic evidence only"};
+  assert.equal((await memberRequest(adjustmentPath,managerJwt,{method:"POST",body:adjustmentBody})).status,403,
+    "manager cannot propose financial adjustment");
+  assert.equal((await memberRequest(adjustmentPath,foreignOwner,{method:"POST",body:adjustmentBody})).status,404,
+    "owner from another workspace cannot propose adjustment");
+  const proposal=await memberRequest(adjustmentPath,ownerJwt,{method:"POST",body:adjustmentBody});
+  assert.equal(proposal.status,201,"linked owner can propose synthetic adjustment");
+  const pending=await proposal.json();
+  assert.equal(pending.state,"pending");
+  const selfApproval=await memberRequest(adjustmentPath+"/"+pending.adjustmentId+"/approve",ownerJwt,
+    {method:"POST",body:{fingerprint:pending.fingerprint}});
+  assert.equal(selfApproval.status,403,"proposer cannot approve own adjustment");
+  assert.equal((await selfApproval.json()).code,"SEPARATION_OF_DUTIES");
+  const financeState=await memberRequest(adjustmentPath,ownerJwt);
+  assert.equal(financeState.status,200);
+  const state=await financeState.json();
+  assert.equal(state.position.paidMinor,2000,"pending adjustment does not change actual ledger");
+  assert.equal(state.adjustments[0].state,"pending");
+  console.log("Synthetic financial adjustment authorization and separation of duties: PASS");
+
 
 
   const viewerEmail = "viewer-a@example.test";
