@@ -91,6 +91,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_intake_event ON jobs(intakeEventId) W
 -- Legacy jobs retain their existing 30% deposit until a reviewer selects an
 -- explicit new policy for an FFPRO-linked service project.
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS depositPolicy TEXT;
+-- A post-activation adjustment that invalidates the deposit triggers finance review.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS financeReviewStatus TEXT NOT NULL DEFAULT 'clear';
+DO $$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='jobs_finance_review_status_valid') THEN
+  ALTER TABLE jobs ADD CONSTRAINT jobs_finance_review_status_valid
+   CHECK (financeReviewStatus IN ('clear','review_required','resolved'));
+ END IF;
+END $$;
+
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='jobs_deposit_policy_valid') THEN
