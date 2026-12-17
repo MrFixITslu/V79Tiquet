@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const jwt = require("jsonwebtoken");
+const { Client: PgClient } = require("pg");
 
 const base = process.env.TEST_BASE_URL || "http://127.0.0.1:3000";
 const target=new URL(base);
@@ -215,7 +216,60 @@ async function memberRequest(pathname, token, { method = "GET", body } = {}) {
   assert.equal(state.adjustments[0].state,"pending");
   console.log("Synthetic financial adjustment authorization and separation of duties: PASS");
 
-
+  // End-to-end delivery acceptance and invoice approval in the disposable CI database only.
+  const commercialJobId=crypto.randomUUID();
+  const commercialCreate=await memberRequest("/api/jobs",managerJwt,{method:"POST",body:{
+    id:commercialJobId,title:"Synthetic delivery acceptance",client:"Synthetic CI Customer",
+    clientEmail:"customer@example.test",status:"review",amount:125.50
+  }});
+  assert.equal(commercialCreate.status,201,"synthetic governed Review job created");
+  const commercialJob=await commercialCreate.json();
+  assert.ok(commercialJob.secureToken,"customer portal credential returned only to the creating staff session");
+  const testDbUrl=new URL(process.env.DATABASE_URL||"postgresql://invalid/invalid");
+  assert.ok(process.env.GITHUB_ACTIONS==="true" && ["127.0.0.1","localhost"].includes(testDbUrl.hostname) &&
+    testDbUrl.pathname==="/tiquet_test","commercial workflow fixture is restricted to disposable GitHub PostgreSQL");
+  const testDb=new PgClient({connectionString:process.env.DATABASE_URL});
+  await testDb.connect();
+  try{
+    await testDb.query("UPDATE jobs SET quoteApproved=1,depositPolicy='twenty_percent' WHERE id=$1 AND account_id=$2",
+      [commercialJobId,manager.accountId]);
+    const planningAt=new Date().toISOString();
+    await testDb.query("INSERT INTO tiquet_planning_outbox(account_id,job_id,event_id,approved_at,status,project_id,delivered_at) VALUES($1,$2,$3,$4,'sent',$5,$4)",
+      [manager.accountId,commercialJobId,"CI-PLAN-"+crypto.randomUUID(),planningAt,"CI-PROJECT-"+crypto.randomUUID()]);
+  }finally{await testDb.end();}
+  const deliverySubmission=await memberRequest("/api/jobs/"+commercialJobId+"/delivery-submission",managerJwt,
+    {method:"POST",body:{evidenceReference:"CI-DELIVERY-"+crypto.randomUUID()}});
+  assert.equal(deliverySubmission.status,201,"staff can submit governed delivery evidence");
+  const deliveryPayload=await deliverySubmission.json();
+  assert.ok(deliveryPayload.submissionId);
+  const noAcceptance=await memberRequest("/api/jobs/"+commercialJobId+"/invoice-draft",managerJwt,{method:"POST",body:{}});
+  assert.equal(noAcceptance.status,409,"invoice draft cannot be prepared before customer acceptance");
+  const prematureInvoice=await memberRequest("/api/jobs/"+commercialJobId,managerJwt,
+    {method:"PUT",body:{status:"invoiced"}});
+  assert.equal(prematureInvoice.status,409,"job cannot be invoiced before customer delivery acceptance");
+  const customerAccept=await fetch(base+"/api/portal/"+encodeURIComponent(commercialJob.secureToken)+"/accept-delivery",{
+    method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({submissionId:deliveryPayload.submissionId})
+  });
+  assert.equal(customerAccept.status,200,"customer portal acceptance is recorded against the exact submission");
+  const preparedInvoice=await memberRequest("/api/jobs/"+commercialJobId+"/invoice-draft",managerJwt,{method:"POST",body:{}});
+  assert.equal(preparedInvoice.status,200,"current invoice draft can be prepared after customer acceptance");
+  const preparedPayload=await preparedInvoice.json();
+  const selfInvoiceApproval=await memberRequest("/api/jobs/"+commercialJobId+"/approve-invoice-draft",managerJwt,
+    {method:"POST",body:{fingerprint:preparedPayload.fingerprint}});
+  assert.equal(selfInvoiceApproval.status,403,"invoice preparer cannot approve own draft");
+  const prematureInvoiceAfterAcceptance=await memberRequest("/api/jobs/"+commercialJobId,managerJwt,
+    {method:"PUT",body:{status:"invoiced"}});
+  assert.equal(prematureInvoiceAfterAcceptance.status,409,"customer acceptance alone cannot bypass independent invoice approval");
+  const independentApproval=await memberRequest("/api/jobs/"+commercialJobId+"/approve-invoice-draft",ownerJwt,
+    {method:"POST",body:{fingerprint:preparedPayload.fingerprint}});
+  assert.equal(independentApproval.status,200,"separate workspace owner approves the unchanged invoice draft");
+  const invoiced=await memberRequest("/api/jobs/"+commercialJobId,managerJwt,{method:"PUT",body:{status:"invoiced"}});
+  assert.equal(invoiced.status,200,"invoice stage advances only after both customer acceptance and independent approval");
+  const invoicePdf=await fetch(base+"/api/jobs/"+commercialJobId+"/invoice.pdf",{headers:{authorization:"Bearer "+managerJwt}});
+  assert.equal(invoicePdf.status,200,"approved invoice PDF is available after the guarded stage transition");
+  assert.match(invoicePdf.headers.get("content-type")||"",/application\/pdf/);
+  console.log("Synthetic customer delivery acceptance and independent invoice approval: PASS");
 
   const viewerEmail = "viewer-a@example.test";
   const viewer = await provisionMember(

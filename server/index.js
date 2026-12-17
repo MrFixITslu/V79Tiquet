@@ -1,4 +1,4 @@
-import {moneyMinor} from "./jobCommercialLifecycle.js";
+import {moneyMinor,submitDelivery,acceptDelivery,prepareInvoiceDraft,approveInvoiceDraft,assertInvoiceApproved} from "./jobCommercialLifecycle.js";
 import {paymentPosition,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
 import {assertLinkedFinanceOwner} from "./financeOwner.js";
 import { isApprovedWebsiteConversion } from "./websiteIntakeContract.js";
@@ -1248,6 +1248,13 @@ const updateJobStage = async (id, newStatus, accountId, userName = "System") => 
   }
 
   if (newStatus === "invoiced" && job.status === "review" &&
+      ["twenty_percent","waived"].includes(job.depositPolicy)) {
+    const context=await loadInvoiceContext(id,accountId);
+    if(!context)throw Object.assign(Error("Job not found"),{statusCode:404});
+    await assertInvoiceApproved(db,context);
+  }
+
+  if (newStatus === "invoiced" && job.status === "review" &&
       job.depositPolicy === "review_pending") {
     const err = new Error("Choose a 20% deposit or waive it before invoicing.");
     err.code = "DEPOSIT_POLICY_PENDING";
@@ -2356,12 +2363,72 @@ async function loadInvoiceContext(id, accountId) {
   return { job, client, settings: settings || {}, paidAmount };
 }
 
+const requiresCommercialWorkflow = job => ["twenty_percent","waived"].includes(job?.depositPolicy);
+
+app.get("/api/jobs/:id/commercial-workflow", authenticateToken, requireAnyPagePermission("jobs","invoices"), async(req,res)=>{
+  try{
+    const job=await db.prepare("SELECT id,depositPolicy FROM jobs WHERE id=? AND account_id=?").get(req.params.id,req.accountId);
+    if(!job)return res.status(404).json({error:"Job not found"});
+    const [delivery,invoice]=await Promise.all([
+      db.prepare("SELECT submission_id,evidence_reference,submitted_by,submitted_at,accepted_at,accepted_by FROM job_delivery_acceptance WHERE account_id=? AND job_id=?").get(req.accountId,job.id),
+      db.prepare("SELECT fingerprint,created_at,created_by,approved_at,approved_by FROM job_invoice_drafts WHERE account_id=? AND job_id=?").get(req.accountId,job.id)
+    ]);
+    return res.json({required:requiresCommercialWorkflow(job),delivery:delivery||null,
+      invoice:invoice?{fingerprint:invoice.fingerprint,createdAt:invoice.created_at,createdBy:invoice.created_by,
+        approvedAt:invoice.approved_at,approvedBy:invoice.approved_by,
+        canApprove:invoice.created_by!==req.user?.id}:null});
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+
+app.post("/api/jobs/:id/delivery-submission", authenticateToken, requireAnyPagePermission("jobs","invoices"), async(req,res)=>{
+  try{
+    const result=await submitDelivery(db,{accountId:req.accountId,jobId:req.params.id,
+      actor:req.user?.id,evidenceReference:req.body?.evidenceReference});
+    const now=new Date().toISOString();
+    await db.prepare('INSERT INTO activity_logs (id,job_id,action,timestamp,"user",account_id) VALUES (?,?,?,?,?,?)')
+      .run(uuidv4(),req.params.id,"Delivery submitted for customer acceptance: "+String(req.body?.evidenceReference||"").trim().slice(0,500),now,req.user?.email||"Team",req.accountId);
+    return res.status(201).json({success:true,...result});
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+
+app.post("/api/jobs/:id/invoice-draft", authenticateToken, requireAnyPagePermission("invoices"), async(req,res)=>{
+  try{
+    const context=await loadInvoiceContext(req.params.id,req.accountId);
+    if(!context)return res.status(404).json({error:"Job not found"});
+    if(!requiresCommercialWorkflow(context.job)||context.job.status!=="review")
+      return res.status(409).json({error:"Invoice draft preparation is available after acceptance for governed Review-stage jobs."});
+    if(!(Number(context.job.amount)>0)||!invoiceRecipient(context.job,context.client))
+      return res.status(409).json({error:"Set a positive agreed value and valid customer invoice email first."});
+    const result=await prepareInvoiceDraft(db,context,{actor:req.user?.id});
+    const now=new Date().toISOString();
+    await db.prepare('INSERT INTO activity_logs (id,job_id,action,timestamp,"user",account_id) VALUES (?,?,?,?,?,?)')
+      .run(uuidv4(),context.job.id,"Invoice draft prepared for independent approval",now,req.user?.email||"Team",req.accountId);
+    return res.json({success:true,...result});
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+
+app.post("/api/jobs/:id/approve-invoice-draft", authenticateToken, requireAnyPagePermission("invoices"), async(req,res)=>{
+  try{
+    const context=await loadInvoiceContext(req.params.id,req.accountId);
+    if(!context)return res.status(404).json({error:"Job not found"});
+    if(!requiresCommercialWorkflow(context.job))return res.status(409).json({error:"This job does not use the governed invoice workflow."});
+    const result=await approveInvoiceDraft(db,context,{actor:req.user?.id,fingerprint:req.body?.fingerprint});
+    if(!result.alreadyApproved){
+      const now=new Date().toISOString();
+      await db.prepare('INSERT INTO activity_logs (id,job_id,action,timestamp,"user",account_id) VALUES (?,?,?,?,?,?)')
+        .run(uuidv4(),context.job.id,"Invoice draft independently approved",now,req.user?.email||"Team",req.accountId);
+    }
+    return res.json({success:true,...result});
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+
 app.get("/api/jobs/:id/invoice.pdf", authenticateToken, requireAnyPagePermission("invoices"), async (req, res) => {
   try {
     const context = await loadInvoiceContext(req.params.id, req.accountId);
     if (!context) return res.status(404).json({ error: "Job not found" });
     const issue = validateInvoice(context.job, null, false);
     if (issue) return res.status(409).json({ error: issue });
+    if(requiresCommercialWorkflow(context.job))await assertInvoiceApproved(db,context);
     const pdf = await renderInvoicePdf({ ...context, issuedAt: context.job.invoiceIssuedAt || new Date().toISOString() });
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Cache-Control", "no-store, private");
@@ -2383,6 +2450,7 @@ app.post("/api/jobs/:id/send-invoice", authenticateToken, requireAnyPagePermissi
     const recipient = invoiceRecipient(job, client);
     const issue = validateInvoice(job, recipient);
     if (issue) return res.status(409).json({ error: issue });
+    if(requiresCommercialWorkflow(job))await assertInvoiceApproved(db,context);
     if (job.invoiceSentAt && Date.now() - Date.parse(job.invoiceSentAt) < 60_000) {
       return res.status(429).json({ error: "This invoice was just sent. Please check the delivery record before resending." });
     }
@@ -4107,6 +4175,7 @@ app.get("/api/portal/:token", async (req, res) => {
       timerStartedAt: job.timerStartedAt
     };
     const settings = await getSettingsForPortal(job.account_id);
+    const deliveryAcceptance=await db.prepare("SELECT submission_id,evidence_reference,accepted_at FROM job_delivery_acceptance WHERE account_id=? AND job_id=?").get(job.account_id,job.id);
     const account = await db.prepare("SELECT hub_organization_id FROM accounts WHERE id = ?").get(job.account_id);
     let billing = { available: false, provider: "wipay", environment: null, currency: null };
     if (tiquetBillingConfigured() && account?.hub_organization_id) {
@@ -4123,10 +4192,25 @@ app.get("/api/portal/:token", async (req, res) => {
       }
     }
     res.setHeader("Cache-Control", "no-store");
-    res.json({ job: populatedJob, settings, payments: summary, billing });
+    res.json({ job: populatedJob, settings, payments: summary, billing,
+      deliveryAcceptance:deliveryAcceptance?{submissionId:deliveryAcceptance.submission_id,
+        evidenceReference:deliveryAcceptance.evidence_reference,acceptedAt:deliveryAcceptance.accepted_at}:null });
   } catch (error) {
     res.status(500).json({ error: isProduction ? "Internal Server Error" : error.message });
   }
+});
+
+app.post("/api/portal/:token/accept-delivery",portalActionLimiter,async(req,res)=>{
+  try{
+    const job=await getActivePortalJob(req.params.token);
+    if(!job||isHubHelpPortalJob(job))return res.status(404).json({error:"Delivery submission unavailable"});
+    const result=await acceptDelivery(db,{accountId:job.account_id,jobId:job.id,
+      submissionId:req.body?.submissionId,portalToken:req.params.token});
+    const now=new Date().toISOString();
+    await db.prepare('INSERT INTO activity_logs (id,job_id,action,timestamp,"user",account_id) VALUES (?,?,?,?,?,?)')
+      .run(uuidv4(),job.id,"Customer accepted submitted delivery",now,"Client",job.account_id);
+    return res.json({success:true,...result});
+  }catch(error){return workflowErrorResponse(res,error);}
 });
 
 app.post("/api/portal/:token/approve-quote", portalActionLimiter, async (req,res)=>{

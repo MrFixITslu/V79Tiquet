@@ -54,6 +54,11 @@ interface PortalData {
     outstandingAmount: number;
     fullyPaid: boolean;
   };
+  deliveryAcceptance?: {
+    submissionId: string;
+    evidenceReference: string;
+    acceptedAt: string | null;
+  } | null;
   billing?: {
     available: boolean;
     provider: string;
@@ -238,11 +243,32 @@ export function ClientPortal({ token }: { token: string }) {
     setActionLoading("approve");
     try {
       const res = await fetch(`/api/portal/${token}/approve-quote`, { method: "POST" });
-      if (!res.ok) throw new Error("Failed to approve quote.");
-      setSuccessToast("Quote approved! Project has been moved to In Progress.");
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result.error || "Failed to approve quote.");
+      setSuccessToast("Quote approved. Work proceeds after deposit verification and FFPRO planning confirmation.");
       await loadData();
     } catch (err: any) {
       alert(err.message);
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleAcceptDelivery = async () => {
+    if (!data?.deliveryAcceptance?.submissionId || actionLoading) return;
+    setActionLoading("accept-delivery");
+    try {
+      const res = await fetch(`/api/portal/${token}/accept-delivery`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ submissionId: data.deliveryAcceptance.submissionId }),
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result.error || "Could not record delivery acceptance.");
+      setSuccessToast("Delivery acceptance recorded. Your invoice will follow after the review checks.");
+      await loadData();
+    } catch (err: any) {
+      setPaymentError(err.message || "Could not record delivery acceptance.");
     } finally {
       setActionLoading(null);
     }
@@ -623,6 +649,32 @@ export function ClientPortal({ token }: { token: string }) {
                   ))}
                 </div>
               </div>
+            )}
+
+            {data.deliveryAcceptance && (
+              <section className="bg-slate-900 rounded-3xl border border-slate-800 p-6 space-y-3" aria-label="Delivery acceptance">
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  Customer delivery acceptance
+                </h3>
+                <p className="text-xs text-slate-300">
+                  Delivery evidence: <span className="font-semibold text-slate-100">{data.deliveryAcceptance.evidenceReference}</span>
+                </p>
+                {data.deliveryAcceptance.acceptedAt ? (
+                  <p className="text-xs font-semibold text-emerald-300">
+                    Accepted on {new Date(data.deliveryAcceptance.acceptedAt).toLocaleString()}.
+                  </p>
+                ) : (
+                  <>
+                    <p className="text-xs text-slate-400">Please review the supplied work and confirm that the delivery has been received.</p>
+                    <button type="button" onClick={handleAcceptDelivery}
+                      disabled={Boolean(actionLoading)}
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl disabled:opacity-50">
+                      {actionLoading === "accept-delivery" ? "Recording acceptance…" : "Accept delivered work"}
+                    </button>
+                  </>
+                )}
+              </section>
             )}
           </div>
 

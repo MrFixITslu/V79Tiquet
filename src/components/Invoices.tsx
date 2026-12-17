@@ -20,6 +20,12 @@ type PlanningDepositReview={
   depositPolicy:'review_pending'|'twenty_percent'|'waived'|null;
 };
 
+type CommercialWorkflow = {
+  required: boolean;
+  delivery: null | { submission_id: string; evidence_reference: string; submitted_at: string; accepted_at: string | null };
+  invoice: null | { fingerprint: string; createdAt: string; createdBy: string; approvedAt: string | null; approvedBy: string | null; canApprove: boolean };
+};
+
 type PaymentResponse = {
   payment: PaymentRecord;
   job: Job;
@@ -51,6 +57,10 @@ export function Invoices({
   const [reviewDeposits,setReviewDeposits]=useState<PlanningDepositReview[]>([]);
   const [reviewError,setReviewError]=useState<string|null>(null);
   const [savingReviewId,setSavingReviewId]=useState<string|null>(null);
+  const [commercialWorkflow,setCommercialWorkflow]=useState<Record<string,CommercialWorkflow>>({});
+  const [deliveryEvidence,setDeliveryEvidence]=useState<Record<string,string>>({});
+  const [commercialActionId,setCommercialActionId]=useState<string|null>(null);
+  const [commercialError,setCommercialError]=useState<string|null>(null);
   const loadReviewDeposits=async()=>{
     try {
       setReviewDeposits(await api.get<PlanningDepositReview[]>("/planning/review-deposits"));
@@ -75,6 +85,60 @@ export function Invoices({
     }catch(error){
       setReviewError(error instanceof Error?error.message:"Could not save deposit choice.");
     }finally{setSavingReviewId(null)}
+  };
+  const refreshCommercialWorkflow=async(jobId:string)=>{
+    const state=await api.get<CommercialWorkflow>("/jobs/"+encodeURIComponent(jobId)+"/commercial-workflow");
+    setCommercialWorkflow(current=>({...current,[jobId]:state}));
+    return state;
+  };
+  const governedReviewJobs=jobs.filter(job=>job.status==="review" &&
+    ["review_pending","twenty_percent","waived"].includes(String((job as any).depositPolicy||"")));
+  useEffect(()=>{
+    let active=true;
+    Promise.all(governedReviewJobs.map(async job=>{
+      try{return [job.id,await api.get<CommercialWorkflow>("/jobs/"+encodeURIComponent(job.id)+"/commercial-workflow")] as const;}
+      catch{return [job.id,null] as const;}
+    })).then(rows=>{
+      if(!active)return;
+      setCommercialWorkflow(current=>{
+        const next={...current};
+        for(const [id,state] of rows)if(state)next[id]=state;
+        return next;
+      });
+    });
+    return ()=>{active=false;};
+  },[jobs]);
+  const submitDeliveryEvidence=async(job:Job)=>{
+    const evidenceReference=(deliveryEvidence[job.id]||"").trim();
+    if(!evidenceReference)return;
+    setCommercialActionId(job.id);setCommercialError(null);
+    try{
+      await api.post("/jobs/"+encodeURIComponent(job.id)+"/delivery-submission",{evidenceReference});
+      await refreshCommercialWorkflow(job.id);
+      setDeliveryEvidence(current=>({...current,[job.id]:""}));
+    }catch(error:any){setCommercialError(error.message||"Could not submit delivery evidence.");}
+    finally{setCommercialActionId(null);}
+  };
+  const sendCustomerPortal=async(job:Job)=>{
+    setCommercialActionId(job.id);setCommercialError(null);
+    try{
+      await api.post("/jobs/"+encodeURIComponent(job.id)+"/send-portal",{});
+      setInvoiceNotice({error:false,text:"Customer portal link accepted by the email service for "+job.client+"."});
+    }catch(error:any){setCommercialError(error.message||"Could not send customer portal link.");}
+    finally{setCommercialActionId(null);}
+  };
+  const prepareGovernedInvoice=async(job:Job)=>{
+    setCommercialActionId(job.id);setCommercialError(null);
+    try{await api.post("/jobs/"+encodeURIComponent(job.id)+"/invoice-draft",{});await refreshCommercialWorkflow(job.id);}
+    catch(error:any){setCommercialError(error.message||"Could not prepare invoice draft.");}
+    finally{setCommercialActionId(null);}
+  };
+  const approveGovernedInvoice=async(job:Job,state:CommercialWorkflow)=>{
+    if(!state.invoice)return;
+    setCommercialActionId(job.id);setCommercialError(null);
+    try{await api.post("/jobs/"+encodeURIComponent(job.id)+"/approve-invoice-draft",{fingerprint:state.invoice.fingerprint});await refreshCommercialWorkflow(job.id);}
+    catch(error:any){setCommercialError(error.message||"Could not approve invoice draft.");}
+    finally{setCommercialActionId(null);}
   };
   const [invoiceNotice, setInvoiceNotice] = useState<{ error: boolean; text: string } | null>(null);
   const [sendingInvoiceId, setSendingInvoiceId] = useState<string | null>(null);
@@ -221,6 +285,73 @@ export function Invoices({
         </section>
       )}
       {reviewError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{reviewError}</p>}
+      {governedReviewJobs.length>0 && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-label="Delivery and invoice approvals">
+          <h3 className="text-base font-semibold text-slate-900">Delivery acceptance and invoice approval</h3>
+          <p className="mt-1 text-sm text-slate-500">For governed projects, record delivery evidence, obtain the customer’s acceptance, then have a different team member approve the current invoice draft.</p>
+          {commercialError && <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{commercialError}</p>}
+          <div className="mt-4 divide-y divide-slate-100">
+            {governedReviewJobs.map(job=>{
+              const state=commercialWorkflow[job.id];
+              const delivery=state?.delivery;
+              const invoice=state?.invoice;
+              const busy=commercialActionId===job.id;
+              return <div key={job.id} className="py-4 space-y-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">{job.title}</p>
+                  <p className="text-xs text-slate-500">{job.client} · {formatMoney(Number(job.amount||0),currency)}</p>
+                </div>
+                {!state ? <p className="text-xs text-slate-500">Loading workflow status…</p> : (
+                  <>
+                    {!delivery ? (
+                      <div className="flex flex-wrap gap-2">
+                        <input aria-label={"Delivery evidence for "+job.title}
+                          value={deliveryEvidence[job.id]||""}
+                          onChange={event=>setDeliveryEvidence(current=>({...current,[job.id]:event.target.value}))}
+                          placeholder="Delivery evidence reference"
+                          className="min-w-[240px] flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm"/>
+                        <button type="button" disabled={busy||!(deliveryEvidence[job.id]||"").trim()}
+                          onClick={()=>submitDeliveryEvidence(job)}
+                          className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                          {busy?"Saving…":"Submit delivery evidence"}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-medium text-slate-700">Evidence: {delivery.evidence_reference}</span>
+                        {delivery.accepted_at ? <span className="text-emerald-700 font-semibold">Customer accepted</span> :
+                          <button type="button" disabled={busy} onClick={()=>sendCustomerPortal(job)}
+                            className="rounded-lg border border-slate-200 px-3 py-2 font-semibold text-slate-700 disabled:opacity-50">
+                            {busy?"Sending…":"Send customer portal link"}
+                          </button>}
+                      </div>
+                    )}
+                    {delivery?.accepted_at && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!invoice ? (
+                          <button type="button" disabled={busy} onClick={()=>prepareGovernedInvoice(job)}
+                            className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-800 disabled:opacity-50">
+                            {busy?"Preparing…":"Prepare invoice draft"}
+                          </button>
+                        ) : invoice.approvedAt ? (
+                          <span className="text-xs font-semibold text-emerald-700">Invoice draft independently approved</span>
+                        ) : invoice.canApprove ? (
+                          <button type="button" disabled={busy} onClick={()=>approveGovernedInvoice(job,state)}
+                            className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 disabled:opacity-50">
+                            {busy?"Approving…":"Approve invoice draft"}
+                          </button>
+                        ) : (
+                          <span className="text-xs text-amber-700">A different authorised team member must approve this draft.</span>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>;
+            })}
+          </div>
+        </section>
+      )}
       {invoiceNotice && (
         <div role="status" className={"rounded-xl border px-4 py-3 text-sm " +
           (invoiceNotice.error ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800")}>

@@ -32,6 +32,8 @@ export async function assertDeliveryAccepted(db,accountId,jobId){
 }
 export async function assertInvoiceApproved(db,context){
   const {job}=context;
+  if(job.financereviewstatus==="review_required"||job.financeReviewStatus==="review_required")
+    reject("Resolve the outstanding finance review before invoicing.");
   await assertDeliveryAccepted(db,job.account_id,job.id);
   const r=await db.prepare("SELECT fingerprint,approved_at FROM job_invoice_drafts WHERE account_id=? AND job_id=?").get(job.account_id,job.id);
   if(!r?.approved_at||r.fingerprint!==invoiceDraftFingerprint(context))reject("Approve the current invoice draft before sending.");
@@ -60,20 +62,28 @@ export async function acceptDelivery(db,{accountId,jobId,submissionId,portalToke
     return {acceptedAt:prior.accepted_at||now};
   })();
 }
-export async function prepareInvoiceDraft(db,context,now=new Date().toISOString()){
+export async function prepareInvoiceDraft(db,context,{actor,now=new Date().toISOString()}={}){
   const {job}=context;
+  if(!actor)reject("An authenticated invoice preparer is required.",403);
   await assertDeliveryAccepted(db,job.account_id,job.id);
   const fingerprint=invoiceDraftFingerprint(context);
-  await db.prepare(`INSERT INTO job_invoice_drafts(account_id,job_id,fingerprint,created_at) VALUES(?,?,?,?)
+  await db.prepare(`INSERT INTO job_invoice_drafts(account_id,job_id,fingerprint,created_at,created_by) VALUES(?,?,?,?,?)
     ON CONFLICT(account_id,job_id) DO UPDATE SET fingerprint=EXCLUDED.fingerprint,created_at=EXCLUDED.created_at,
-    approved_at=NULL,approved_by=NULL WHERE job_invoice_drafts.fingerprint<>EXCLUDED.fingerprint`).run(job.account_id,job.id,fingerprint,now);
+    created_by=EXCLUDED.created_by,approved_at=NULL,approved_by=NULL
+    WHERE job_invoice_drafts.fingerprint<>EXCLUDED.fingerprint`).run(job.account_id,job.id,fingerprint,now,actor);
   return {fingerprint};
 }
 export async function approveInvoiceDraft(db,context,{actor,fingerprint,now=new Date().toISOString()}){
   const {job}=context;
+  if(job.financereviewstatus==="review_required"||job.financeReviewStatus==="review_required")
+    reject("Resolve the outstanding finance review before approving the invoice.");
   if(!actor||fingerprint!==invoiceDraftFingerprint(context))reject("Invoice changed; review the current draft.");
   await assertDeliveryAccepted(db,job.account_id,job.id);
-  const result=await db.prepare("UPDATE job_invoice_drafts SET approved_at=?,approved_by=? WHERE account_id=? AND job_id=? AND fingerprint=?").run(now,actor,job.account_id,job.id,fingerprint);
-  if(result.changes!==1)reject("Prepare the current draft before approving.");
-  return {approvedAt:now};
+  const draft=await db.prepare("SELECT created_by,approved_at,approved_by FROM job_invoice_drafts WHERE account_id=? AND job_id=? AND fingerprint=?").get(job.account_id,job.id,fingerprint);
+  if(!draft)reject("Prepare the current draft before approving.");
+  if(draft.created_by===actor)reject("A different authorised team member must approve this invoice.",403);
+  if(draft.approved_at)return {approvedAt:draft.approved_at,alreadyApproved:true};
+  const result=await db.prepare("UPDATE job_invoice_drafts SET approved_at=?,approved_by=? WHERE account_id=? AND job_id=? AND fingerprint=? AND approved_at IS NULL").run(now,actor,job.account_id,job.id,fingerprint);
+  if(result.changes!==1)reject("Invoice approval changed; refresh and review again.");
+  return {approvedAt:now,alreadyApproved:false};
 }

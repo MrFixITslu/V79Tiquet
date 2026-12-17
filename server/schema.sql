@@ -295,6 +295,30 @@ CREATE TABLE IF NOT EXISTS settings (
 -- Invoice copies are workspace-specific; no global operator copy.
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS invoiceCopyEmail TEXT;
 
+-- Customer delivery acceptance and independently approved invoice drafts.
+CREATE TABLE IF NOT EXISTS job_delivery_acceptance (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  submission_id TEXT NOT NULL UNIQUE,
+  evidence_reference TEXT NOT NULL CHECK (length(btrim(evidence_reference)) BETWEEN 1 AND 500),
+  submitted_by TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  submitted_at TIMESTAMPTZ NOT NULL,
+  accepted_at TIMESTAMPTZ,
+  accepted_by TEXT,
+  PRIMARY KEY(account_id,job_id)
+);
+CREATE TABLE IF NOT EXISTS job_invoice_drafts (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  fingerprint TEXT NOT NULL CHECK (fingerprint ~ '^[a-f0-9]{64}$'),
+  created_at TIMESTAMPTZ NOT NULL,
+  created_by TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  approved_at TIMESTAMPTZ,
+  approved_by TEXT REFERENCES users(id) ON DELETE RESTRICT,
+  PRIMARY KEY(account_id,job_id),
+  CHECK (approved_by IS NULL OR approved_by <> created_by)
+);
+
 -- 12. Clients
 CREATE TABLE IF NOT EXISTS clients (
     id TEXT PRIMARY KEY,
