@@ -30,7 +30,7 @@ const pool=new Pool({connectionString:process.env.DATABASE_URL,max:8,connectionT
    [accountId,jobId,planningEventId,new Date().toISOString(),projectId,JSON.stringify({currency:'XCD',agreedValueMinor:50000,depositPolicy:'waived',depositMinor:0})]);
   const {queueTiquetFinanceReviewEvent}=await import('../server/tiquetFinanceReviewGateway.js');
   const {resolveTiquetFinanceReview}=await import('../server/paymentReconciliation.js');
-  const queueOne=()=>db.transaction(tx=>queueTiquetFinanceReviewEvent(tx,{accountId,jobId,status:'review_required',reason:'Concurrent synthetic deposit review',actor:ownerId}));
+  const queueOne=db.transaction(tx=>queueTiquetFinanceReviewEvent(tx,{accountId,jobId,status:'review_required',reason:'Concurrent synthetic deposit review',actor:ownerId}));
   const queued=await Promise.all([queueOne(),queueOne(),queueOne()]);
   console.log('FINANCE_REVIEW_CONCURRENT_RESULTS',JSON.stringify(queued));
   assert.equal(queued.filter(x=>x.duplicate).length,2,'job row lock must serialise concurrent review creation');
