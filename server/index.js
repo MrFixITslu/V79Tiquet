@@ -1,5 +1,5 @@
 import {moneyMinor,submitDelivery,acceptDelivery,prepareInvoiceDraft,approveInvoiceDraft,assertInvoiceApproved} from "./jobCommercialLifecycle.js";
-import {paymentPosition,proposePaymentAdjustment,approvePaymentAdjustment} from "./paymentReconciliation.js";
+import {paymentPosition,proposePaymentAdjustment,approvePaymentAdjustment,resolveTiquetFinanceReview} from "./paymentReconciliation.js";
 import {assertLinkedFinanceOwner} from "./financeOwner.js";
 import { isApprovedWebsiteConversion } from "./websiteIntakeContract.js";
 import { createTiquetAuthentication } from "./hubAwareAuthentication.js";
@@ -46,6 +46,7 @@ import { registerHealthCheck } from "./healthcheck.js";
 import { sendPaidEvent, sendPaymentEvent, generateEventId } from "./gatewayClient.js";
 import {queueTiquetPlanningApproval} from "./tiquetPlanningOutbox.js";
 import {sweepTiquetPlanning} from "./tiquetPlanningSweep.js";
+import {sweepTiquetFinanceReview} from "./tiquetFinanceReviewGateway.js";
 import {queueTiquetPlanningClosure,sweepTiquetPlanningClosure} from "./tiquetPlanningClosure.js";
 import {proxyPlanningFiles,PlanningFileProxyError} from "./tiquetPlanningFilesProxy.js";
 import {depositTerms,setReviewDepositPolicy,setQuoteDepositPolicy,DepositPolicyError,planningEligibleOnQuoteApproval} from "./tiquetDepositPolicy.js";
@@ -1442,6 +1443,11 @@ setInterval(async () => {
   }
 }, 60 * 1000);
 
+setInterval(()=>{
+  sweepTiquetFinanceReview({db,baseUrl:process.env.FFPRO_PLANNING_GATEWAY_URL,
+    secret:process.env.FFPRO_PLANNING_GATEWAY_SECRET}).catch(error=>logger.warn('[Tiquet Finance Review] Delivery sweep failed',{code:error?.code||error?.name||'unknown'}));
+},60*1000).unref();
+
 setInterval(() => {
   sweepTiquetPlanningClosure({
     db,
@@ -2718,6 +2724,14 @@ app.post("/api/jobs/:id/payment-adjustments",authenticateToken,requireAdmin,asyn
       evidenceReference:b.evidenceReference,reason:b.reason}));
   }catch(error){return workflowErrorResponse(res,error);}
 });
+app.post("/api/jobs/:id/finance-review/resolve",authenticateToken,requireAdmin,async(req,res)=>{
+  try{
+    const result=await resolveTiquetFinanceReview(db,{accountId:req.accountId,jobId:req.params.id,
+      actor:req.user.id,evidenceReference:req.body?.evidenceReference,reason:req.body?.reason});
+    return res.json(result);
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+
 app.post("/api/jobs/:id/payment-adjustments/:adjustmentId/approve",authenticateToken,requireAdmin,async(req,res)=>{
   try{
     return res.json(await approvePaymentAdjustment(db,{accountId:req.accountId,

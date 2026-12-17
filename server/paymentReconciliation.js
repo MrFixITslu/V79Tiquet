@@ -2,6 +2,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {moneyMinor} from './jobCommercialLifecycle.js';
 import {assertLinkedFinanceOwner} from './financeOwner.js';
 import {queueTiquetPlanningApproval} from './tiquetPlanningOutbox.js';
+import {queueTiquetFinanceReviewEvent} from './tiquetFinanceReviewGateway.js';
 
 const bad=(message,code='PAYMENT_RECONCILIATION',status=409)=>{throw Object.assign(Error(message),{code,status,statusCode:status})};
 const text=(v,max=180)=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
@@ -115,7 +116,11 @@ export async function approvePaymentAdjustment(db,{accountId,jobId,actor,adjustm
    if(!depositSatisfied){
     const sent=(await tx.query("SELECT project_id,status FROM tiquet_planning_outbox WHERE account_id=$1 AND job_id=$2 AND ((status='sent' AND project_id IS NOT NULL) OR status='sending' OR (status='retry' AND attempts>0)) FOR UPDATE",[accountId,jobId])).rows[0];
     if(sent){
-     await tx.query("UPDATE jobs SET financeReviewStatus='review_required' WHERE id=$1 AND account_id=$2",[jobId,accountId]);
+     const review=(await tx.query('SELECT financeReviewStatus FROM jobs WHERE id=$1 AND account_id=$2 FOR UPDATE',[jobId,accountId])).rows[0];
+     if(review?.financereviewstatus!=='review_required'&&review?.financeReviewStatus!=='review_required'){
+      await queueTiquetFinanceReviewEvent(tx,{accountId,jobId,status:'review_required',
+       reason:sent.status==='sent'?'Approved adjustment reduced the qualifying deposit below policy after FFPRO project activation.':'Approved adjustment reduced the qualifying deposit below policy while FFPRO delivery was in flight or uncertain.',actor,now});
+     }
      await audit(tx,accountId,jobId,actor,sent.status==='sent'
        ?'Finance review required: approved adjustment reduced deposit below policy after FFPRO activation; project '+sent.project_id
        :'Finance review required: approved adjustment reduced deposit below policy while FFPRO delivery was in flight or uncertain',now);
@@ -126,4 +131,25 @@ export async function approvePaymentAdjustment(db,{accountId,jobId,actor,adjustm
   await audit(tx,accountId,jobId,actor,'Adjustment approved: '+row.kind+' '+row.id,now);
   return {adjustmentId,state:'approved',position:next,projectReviewRequired};
  })();
+}
+
+
+export async function resolveTiquetFinanceReview(db,{accountId,jobId,actor,evidenceReference,reason,now=new Date().toISOString()}){
+ if(!text(evidenceReference,180)||!text(reason,250))bad('Resolution evidence and reason are required','INVALID_FINANCE_REVIEW_RESOLUTION',422);
+ return db.transaction(async tx=>{
+  const job=await lockJob(tx,accountId,jobId);
+  await assertLinkedFinanceOwner(tx,accountId,actor);
+  const current=job.financereviewstatus||job.financeReviewStatus||'clear';
+  if(current==='resolved')return {status:'resolved',duplicate:true};
+  if(current!=='review_required')bad('No active financial review exists','FINANCE_REVIEW_NOT_ACTIVE');
+  const position=await paymentPosition(tx,accountId,jobId);
+  if(job.depositPolicy==='twenty_percent'&&position.paidMinor<Math.round(moneyMinor(Number(job.amount))/5))
+    bad('The qualifying deposit shortfall must be corrected before resolving the hold','DEPOSIT_SHORTFALL');
+  if(!['twenty_percent','waived'].includes(job.depositPolicy))
+    bad('A qualifying deposit policy must be recorded before resolving the hold','DEPOSIT_POLICY_REQUIRED');
+  await queueTiquetFinanceReviewEvent(tx,{accountId,jobId,status:'resolved',
+    reason:'Finance review resolved: '+reason.trim()+'; evidence: '+evidenceReference.trim(),actor,now});
+  await audit(tx,accountId,jobId,actor,'Finance review resolved with evidence '+evidenceReference.trim(),now);
+  return {status:'resolved',duplicate:false,position};
+ });
 }

@@ -11,7 +11,8 @@ test('pending adjustment approval enforces proposer/approver separation',()=>{
 });
 test('approved refund/credit that invalidates an activated deposit flags project finance review',()=>{
  assert.match(approval,/status='sent' AND project_id IS NOT NULL/);
- assert.match(approval,/financeReviewStatus='review_required'/);
+ assert.match(approval,/queueTiquetFinanceReviewEvent/);
+ assert.match(approval,/status:'review_required'/);
  assert.match(approval,/projectReviewRequired/);
 });
 test('finance review status is constrained and defaults to clear',()=>{
@@ -21,4 +22,13 @@ test('finance review status is constrained and defaults to clear',()=>{
 test('project review is audit logged without silently closing FFPRO project',()=>{
  assert.match(approval,/Finance review required: approved adjustment reduced deposit below policy after FFPRO activation/);
  assert.doesNotMatch(approval,/UPDATE tiquet_planning_outbox SET status='permanent'/);
+});
+
+test('finance review resolution is linked-owner only, requires evidence and restores qualifying deposit first',()=>{
+ const resolution=service.slice(service.indexOf('export async function resolveTiquetFinanceReview'));
+ assert.match(resolution,/assertLinkedFinanceOwner/);
+ assert.match(resolution,/evidenceReference/);
+ assert.match(resolution,/DEPOSIT_SHORTFALL/);
+ assert.match(resolution,/queueTiquetFinanceReviewEvent/);
+ assert.match(resolution,/status:'resolved'/);
 });
