@@ -1411,7 +1411,13 @@ setInterval(async () => {
     await sweepTiquetPlanning({
       db,
       baseUrl: process.env.FFPRO_PLANNING_GATEWAY_URL,
-      secret: process.env.FFPRO_PLANNING_GATEWAY_SECRET
+      secret: process.env.FFPRO_PLANNING_GATEWAY_SECRET,
+      onPlanningConfirmed: async ({accountId,jobId})=>{
+        const job=await db.prepare("SELECT * FROM jobs WHERE id=? AND account_id=?").get(jobId,accountId);
+        if(!job||!["request","estimation"].includes(job.status)||!job.quoteApproved||
+           !planningEligibleOnQuoteApproval(job)||job.financereviewstatus==="review_required")return;
+        await updateJobStage(jobId,"in-progress",accountId,"FFPRO planning confirmation");
+      }
     });
   } catch (error) {
     logger.warn("[Tiquet Planning] Delivery sweep failed: " + (error?.code || error?.name || "unknown"));
@@ -2433,6 +2439,23 @@ app.post("/api/jobs/:id/send-portal", authenticateToken, requireAnyPagePermissio
   }
 });
 
+// Return expected workflow conflicts without exposing internal failures.
+function workflowErrorResponse(res,error){
+  const candidate=Number(error?.statusCode||error?.status||500);
+  const status=Number.isInteger(candidate)&&candidate>=400&&candidate<500?candidate:500;
+  return res.status(status).json({error:status===500?"Workflow action failed.":error.message,
+    ...(status<500&&error?.code?{code:error.code}:{})});
+}
+
+// Confirm commercial terms before the quote is issued.
+app.post("/api/jobs/:id/quote-deposit-policy", authenticateToken, requireAnyPagePermission("jobs", "invoices"), async(req,res)=>{
+  try{
+    const result=await setQuoteDepositPolicy({db,accountId:req.accountId,jobId:req.params.id,
+      policy:req.body?.policy,actor:req.user?.id});
+    return res.json({success:true,...result});
+  }catch(error){return workflowErrorResponse(res,error);}
+});
+
 // Send Quote workflow email
 app.post("/api/jobs/:id/send-quote", authenticateToken, requireAnyPagePermission("jobs", "invoices"), async (req, res) => {
   const {
@@ -2446,6 +2469,9 @@ app.post("/api/jobs/:id/send-quote", authenticateToken, requireAnyPagePermission
     if (!job.clientEmail) return res.status(400).json({
       error: "Client does not have an email address"
     });
+
+    if (!["twenty_percent","waived"].includes(job.depositPolicy))
+      return res.status(409).json({error:"Confirm the deposit terms before sending the quote.",code:"DEPOSIT_POLICY_REQUIRED"});
 
     // Update status to estimation if it was request
     if (job.status === "request") {

@@ -3,6 +3,10 @@ const crypto = require("node:crypto");
 const jwt = require("jsonwebtoken");
 
 const base = process.env.TEST_BASE_URL || "http://127.0.0.1:3000";
+const target=new URL(base);
+if(process.env.NODE_ENV!=="test"||target.protocol!=="http:"||!["127.0.0.1","localhost"].includes(target.hostname))
+  throw new Error("Refusing non-disposable integration target.");
+
 const secret = process.env.V79_PLATFORM_SHARED_SECRET || "";
 const jwtSecret = process.env.JWT_SECRET || "";
 
@@ -117,6 +121,56 @@ async function memberRequest(pathname, token, { method = "GET", body } = {}) {
   assert.equal((await memberRequest("/api/files", managerJwt)).status, 200);
   assert.equal((await memberRequest("/api/users", managerJwt)).status, 403);
   assert.equal((await memberRequest("/api/settings", managerJwt, { method: "PUT", body: { name: "Nope" } })).status, 403);
+
+  // Exercise the actual API and PostgreSQL through the existing disposable CI instance.
+  // No external email, gateway or payment request is issued.
+  const quoteJobId = crypto.randomUUID();
+  const createdQuote = await memberRequest("/api/jobs", managerJwt, {
+    method:"POST", body:{id:quoteJobId,title:"Synthetic quote gate",client:"Synthetic CI",status:"request",amount:100}
+  });
+  assert.equal(createdQuote.status,201,"synthetic job created");
+  const quote = await createdQuote.json();
+  assert.ok(quote.secureToken,"synthetic portal link");
+  const approvePath = "/api/portal/"+encodeURIComponent(quote.secureToken)+"/approve-quote";
+  const approveQuote = () => fetch(base+approvePath,{method:"POST",headers:{"content-type":"application/json"},body:"{}"});
+  const rejectedQuote = await approveQuote();
+  assert.equal(rejectedQuote.status,409,"approval must require explicit deposit policy");
+  assert.equal((await rejectedQuote.json()).code,"DEPOSIT_POLICY_REQUIRED");
+  const quotePolicyPath = "/api/jobs/"+quoteJobId+"/quote-deposit-policy";
+  const foreignOwner = memberToken(b,email);
+  assert.equal((await memberRequest(quotePolicyPath,foreignOwner,{method:"POST",body:{policy:"twenty_percent"}})).status,404);
+  assert.equal((await memberRequest(quotePolicyPath,managerJwt,{method:"POST",body:{policy:"twenty_percent"}})).status,200);
+  assert.equal((await approveQuote()).status,200,"approved quote with explicit terms");
+  assert.equal((await memberRequest(quotePolicyPath,managerJwt,{method:"POST",body:{policy:"waived"}})).status,409,"approved terms cannot be changed");
+  const afterQuote = await memberRequest("/api/jobs",managerJwt);
+  assert.equal(afterQuote.status,200);
+  const saved = (await afterQuote.json()).find(job=>job.id===quoteJobId);
+  assert.ok(saved,"approved synthetic quote remains visible");
+  assert.equal(saved.status,"request","approval alone cannot advance work");
+  assert.equal(Number(saved.depositPaid),0,"approval alone cannot mark deposit paid");
+  console.log("Synthetic authenticated quote policy and cross-tenant gate: PASS");
+
+  // Record synthetic manual evidence only. The disposable CI runner has
+  // no payment provider/gateway configured, and never sends money.
+  const dbTarget = new URL(process.env.DATABASE_URL||"postgresql://invalid/invalid");
+  assert.ok(["127.0.0.1","localhost"].includes(dbTarget.hostname) &&
+    dbTarget.pathname==="/tiquet_test" && process.env.GITHUB_ACTIONS==="true",
+    "financial fixture may run only on the GitHub Actions disposable database");
+  assert.ok(!process.env.FFPRO_PLANNING_GATEWAY_URL,"external planning gateway must be disabled");
+  const bankRef = "CI-SYNTH-"+crypto.randomUUID();
+  const paymentBody = {jobId:quoteJobId,amount:10,method:"bank_transfer",reference:bankRef};
+  const postPayment = (body) => memberRequest("/api/payments",managerJwt,{method:"POST",body});
+  assert.equal((await postPayment(paymentBody)).status,201,"partial synthetic deposit recorded");
+  const replay = await postPayment(paymentBody);
+  assert.equal(replay.status,200,"same bank evidence is idempotent");
+  assert.equal((await replay.json()).alreadyRecorded,true);
+  const balance = await postPayment({...paymentBody,reference:bankRef+"-B"});
+  assert.equal(balance.status,201,"deposit reaches 20 percent");
+  const depositJob = (await balance.json()).job;
+  assert.equal(Number(depositJob.depositPaid),1);
+  assert.equal(depositJob.status,"request","deposit does not bypass FFPRO acknowledgement");
+  console.log("Synthetic partial, duplicate and qualifying deposit: PASS");
+
 
   const viewerEmail = "viewer-a@example.test";
   const viewer = await provisionMember(
