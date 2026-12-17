@@ -139,8 +139,16 @@ async function memberRequest(pathname, token, { method = "GET", body } = {}) {
   const quotePolicyPath = "/api/jobs/"+quoteJobId+"/quote-deposit-policy";
   const foreignOwner = memberToken(b,email);
   assert.equal((await memberRequest(quotePolicyPath,foreignOwner,{method:"POST",body:{policy:"twenty_percent"}})).status,404);
+  const forgedApproval=await memberRequest("/api/jobs/"+quoteJobId,managerJwt,{method:"PUT",body:{quoteApproved:true}});
+  assert.equal(forgedApproval.status,409,"generic ticket edit cannot manufacture customer approval");
+  assert.equal((await forgedApproval.json()).code,"QUOTE_APPROVAL_WORKFLOW_REQUIRED");
+  const forgedDeposit=await memberRequest("/api/jobs/"+quoteJobId,managerJwt,{method:"PUT",body:{depositPaid:true}});
+  assert.equal(forgedDeposit.status,409,"generic ticket edit cannot manufacture deposit evidence");
   assert.equal((await memberRequest(quotePolicyPath,managerJwt,{method:"POST",body:{policy:"twenty_percent"}})).status,200);
   assert.equal((await approveQuote()).status,200,"approved quote with explicit terms");
+  const alteredValue=await memberRequest("/api/jobs/"+quoteJobId,managerJwt,{method:"PUT",body:{amount:101}});
+  assert.equal(alteredValue.status,409,"accepted quote amount cannot be silently altered");
+
   assert.equal((await memberRequest(quotePolicyPath,managerJwt,{method:"POST",body:{policy:"waived"}})).status,409,"approved terms cannot be changed");
   const afterQuote = await memberRequest("/api/jobs",managerJwt);
   assert.equal(afterQuote.status,200);
@@ -181,6 +189,9 @@ async function memberRequest(pathname, token, { method = "GET", body } = {}) {
   const depositJob = (await balance.json()).job;
   assert.equal(Number(depositJob.depositPaid),1);
   assert.equal(depositJob.status,"request","deposit does not bypass FFPRO acknowledgement");
+  const prematureStage=await memberRequest("/api/jobs/"+quoteJobId,managerJwt,{method:"PUT",body:{status:"in-progress"}});
+  assert.equal(prematureStage.status,409,"generic stage edit cannot bypass FFPRO acknowledgement");
+
   console.log("Synthetic partial, duplicate and qualifying deposit: PASS");
   const adjustmentPath="/api/jobs/"+quoteJobId+"/payment-adjustments";
   const adjustmentBody={requestId:crypto.randomUUID(),kind:"refund",paymentId:partialPayload.payment.id,

@@ -1227,6 +1227,16 @@ const updateJobStage = async (id, newStatus, accountId, userName = "System") => 
     throw error;
   }
 
+  // For explicitly governed quotes, no staff transition can substitute for
+  // a qualifying deposit and durable FFPRO planning acknowledgement.
+  if(["request","estimation"].includes(job.status)&&
+     ["review_pending","twenty_percent","waived"].includes(job.depositPolicy)&&
+     !["request","estimation","cancelled"].includes(newStatus)){
+    const project=await db.prepare("SELECT project_id FROM tiquet_planning_outbox WHERE account_id=? AND job_id=? AND status='sent' AND project_id IS NOT NULL").get(accountId,id);
+    if(!job.quoteApproved||!planningEligibleOnQuoteApproval(job)||!project||job.financereviewstatus==="review_required")
+      throw Object.assign(Error("Customer approval, deposit and FFPRO acknowledgement required."),{statusCode:409,code:"PROJECT_ACTIVATION_REQUIRED"});
+  }
+
   if (newStatus === "paid" && job.status !== "paid" && Number(job.amount || 0) > 0) {
     const paidAmount = await recordedPaymentTotal(id, accountId);
     if (paidAmount + 0.005 < Number(job.amount || 0)) {
@@ -1962,6 +1972,15 @@ app.put("/api/jobs/:id", authenticateToken, requireAnyPagePermission("jobs"), as
     if (status !== undefined && !JOB_STATUSES.has(String(status))) {
       return badRequest(res, "Invalid job status");
     }
+    // The dedicated customer approval and payments transactions own these
+    // fields. A regular form save may echo them, but cannot alter them.
+    if(quoteApproved!==undefined && Boolean(quoteApproved)!==Boolean(existingJob.quoteApproved))
+      return res.status(409).json({error:"Use the customer quote approval workflow.",code:"QUOTE_APPROVAL_WORKFLOW_REQUIRED"});
+    if(depositPaid!==undefined && Boolean(depositPaid)!==Boolean(existingJob.depositPaid))
+      return res.status(409).json({error:"Use the payment evidence workflow.",code:"DEPOSIT_PAYMENT_WORKFLOW_REQUIRED"});
+    if(existingJob.quoteApproved&&amount!==undefined&&Number(amount)!==Number(existingJob.amount))
+      return res.status(409).json({error:"The agreed quote value requires a reviewed revision.",code:"APPROVED_QUOTE_LOCKED"});
+
     if (status === "cancelled" || (existingJob.status === "cancelled" && status && status !== "cancelled")) {
       return res.status(409).json({ error: "Use Cancel Ticket or Reopen Ticket to change this status.", code: "CANCELLATION_WORKFLOW_REQUIRED" });
     }
@@ -2020,8 +2039,7 @@ app.put("/api/jobs/:id", authenticateToken, requireAnyPagePermission("jobs"), as
             UPDATE jobs SET 
                 title = @title, client = @client, description = @description, status = @status, 
                 dueDate = @dueDate, amount = @amount, priority = @priority, invoiceNotes = @invoiceNotes, 
-                assignedTo = @assignedTo, clientEmail = @clientEmail, clientId = @clientId, depositPaid = @depositPaid,
-                quoteApproved = COALESCE(@quoteApproved, quoteApproved),
+                assignedTo = @assignedTo, clientEmail = @clientEmail, clientId = @clientId,
                 lineItems = @lineItems, deliverables = @deliverables, timerStartedAt = @timerStartedAt,
                 stageAssignments = @stageAssignments, timeLogs = @timeLogs
             WHERE id = @id AND account_id = @account_id
@@ -2039,8 +2057,6 @@ app.put("/api/jobs/:id", authenticateToken, requireAnyPagePermission("jobs"), as
       assignedTo: finalAssignedTo !== undefined ? finalAssignedTo : existingJob.assignedTo || null,
       clientEmail: clientEmail !== undefined ? clientEmail : existingJob.clientEmail || null,
       clientId: clientId !== undefined ? clientId : existingJob.clientId || null,
-      depositPaid: existingJob.depositPaid ? 1 : 0,
-      quoteApproved: quoteApproved !== undefined ? quoteApproved ? 1 : 0 : existingJob.quoteApproved ? 1 : 0,
       account_id: req.accountId,
       lineItems: lineItems !== undefined ? lineItems ? JSON.stringify(lineItems) : null : existingJob.lineItems || null,
       deliverables: deliverables !== undefined ? deliverables ? JSON.stringify(deliverables) : null : existingJob.deliverables || null,
