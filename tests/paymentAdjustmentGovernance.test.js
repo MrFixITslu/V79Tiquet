@@ -28,7 +28,7 @@ test('payment adjustment and finance-review transaction callbacks are executed',
  const proposal=service.slice(service.indexOf('export async function proposePaymentAdjustment'),service.indexOf('export async function approvePaymentAdjustment'));
  const approval=service.slice(service.indexOf('export async function approvePaymentAdjustment'),service.indexOf('export async function resolveTiquetFinanceReview'));
  const resolution=service.slice(service.indexOf('export async function resolveTiquetFinanceReview'));
- for(const operation of [proposal,approval,resolution])assert.match(operation,/\\}\\)\\(\\);\\s*\\}\\s*$/);
+ for(const operation of [proposal,approval,resolution])assert.match(operation,/\}\)\(\);\s*\}\s*$/);
 });
 
 test('finance review resolution is linked-owner only, requires evidence and restores qualifying deposit first',()=>{
