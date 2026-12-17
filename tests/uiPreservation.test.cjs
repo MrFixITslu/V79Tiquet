@@ -47,3 +47,13 @@ test('dedicated ticket updates do not issue a second whole-record save', () => {
   const due = detail.slice(detail.indexOf('const saveDueDate'), detail.indexOf('const submitCancel'));
   assert.ok(due.includes('if (onChanged) await onChanged();'), 'Due date must reload canonical state');
 });
+
+
+test('customer delivery acceptance is readable and safe on mobile and only links HTTPS evidence', () => {
+  const portal = source('src/components/ClientPortal.tsx');
+  has(portal, 'Customer delivery acceptance', 'Delivery reference', 'Keep this reference if you contact our team',
+      'Open delivery evidence', 'target="_blank"', 'rel="noopener noreferrer"', 'break-words', 'break-all');
+  assert.ok(portal.includes("/^https:"), "only secure HTTPS evidence references may become links");
+  assert.ok(portal.includes("? data.deliveryAcceptance.evidenceReference : null"), "non-HTTPS references remain plain text");
+  has(portal, 'grid grid-cols-1 lg:grid-cols-12', 'aria-label="Delivery acceptance"');
+});

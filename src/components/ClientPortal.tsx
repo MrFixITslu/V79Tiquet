@@ -87,6 +87,8 @@ export function ClientPortal({ token }: { token: string }) {
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const paymentReturnHandled = useRef(false);
+  const deliveryEvidenceUrl = data?.deliveryAcceptance?.evidenceReference && /^https:\/\/[^\s]+$/i.test(data.deliveryAcceptance.evidenceReference)
+    ? data.deliveryAcceptance.evidenceReference : null;
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -657,9 +659,18 @@ export function ClientPortal({ token }: { token: string }) {
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
                   Customer delivery acceptance
                 </h3>
-                <p className="text-xs text-slate-300">
-                  Delivery evidence: <span className="font-semibold text-slate-100">{data.deliveryAcceptance.evidenceReference}</span>
-                </p>
+                <div className="space-y-1 text-xs text-slate-300">
+                  <p className="font-semibold text-slate-100">Delivery reference</p>
+                  {deliveryEvidenceUrl ? (
+                    <a href={deliveryEvidenceUrl} target="_blank" rel="noopener noreferrer"
+                      className="inline-flex max-w-full break-all text-indigo-300 underline underline-offset-2 hover:text-indigo-200">
+                      Open delivery evidence
+                    </a>
+                  ) : (
+                    <p className="break-words font-mono text-slate-200">{data.deliveryAcceptance.evidenceReference}</p>
+                  )}
+                  <p className="text-slate-400">Keep this reference if you contact our team about the delivered work.</p>
+                </div>
                 {data.deliveryAcceptance.acceptedAt ? (
                   <p className="text-xs font-semibold text-emerald-300">
                     Accepted on {new Date(data.deliveryAcceptance.acceptedAt).toLocaleString()}.

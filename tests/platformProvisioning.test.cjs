@@ -216,6 +216,43 @@ async function memberRequest(pathname, token, { method = "GET", body } = {}) {
   assert.equal(state.adjustments[0].state,"pending");
   console.log("Synthetic financial adjustment authorization and separation of duties: PASS");
 
+  // Exercise canonical automatic stage advancement against disposable PostgreSQL.
+  // Timer segments, stage assignment and activity audit must survive FFPRO confirmation.
+  const lifecycleJobId=crypto.randomUUID();
+  const lifecycleCreate=await memberRequest("/api/jobs",managerJwt,{method:"POST",body:{
+    id:lifecycleJobId,title:"Synthetic FFPRO lifecycle preservation",client:"Synthetic CI",
+    status:"request",amount:100,assignedTo:"",stageAssignments:{"in-progress":"Synthetic Lifecycle Owner"}
+  }});
+  assert.equal(lifecycleCreate.status,201,"synthetic lifecycle job created");
+  const lifecycleDb=new PgClient({connectionString:process.env.DATABASE_URL});
+  const priorTimer=new Date(Date.now()-15*60*1000).toISOString();
+  const priorLogs=[{id:"CI-PRIOR-TIMER",employeeId:"Synthetic Prior Owner",startTime:new Date(Date.now()-45*60*1000).toISOString(),endTime:priorTimer,status:"estimation"}];
+  await lifecycleDb.connect();
+  try{
+    await lifecycleDb.query("UPDATE jobs SET status='request',quoteApproved=1,depositPolicy='waived',depositPaid=0,stageAssignments=$1,timeLogs=$2,timerStartedAt=$3,financereviewstatus='clear' WHERE id=$4 AND account_id=$5",
+      [JSON.stringify({"in-progress":"Synthetic Lifecycle Owner"}),JSON.stringify(priorLogs),priorTimer,lifecycleJobId,manager.accountId]);
+    await lifecycleDb.query("INSERT INTO tiquet_planning_outbox(account_id,job_id,event_id,approved_at,status,project_id,delivered_at) VALUES($1,$2,$3,$4,'sent',$5,$6)",
+      [manager.accountId,lifecycleJobId,"CI-LIFECYCLE-"+crypto.randomUUID(),new Date().toISOString(),"CI-LIFECYCLE-PROJECT-"+crypto.randomUUID(),new Date().toISOString()]);
+  }finally{await lifecycleDb.end();}
+  const advanced=await memberRequest("/api/jobs/"+lifecycleJobId,managerJwt,{method:"PUT",body:{status:"in-progress"}});
+  assert.equal(advanced.status,200,"eligible FFPRO-confirmed job advances through canonical lifecycle");
+  const lifecycleRead=new PgClient({connectionString:process.env.DATABASE_URL});
+  await lifecycleRead.connect();
+  try{
+    const row=(await lifecycleRead.query("SELECT status,assignedTo,timeLogs,timerStartedAt FROM jobs WHERE id=$1 AND account_id=$2",[lifecycleJobId,manager.accountId])).rows[0];
+    assert.equal(row.status,"in-progress");
+    assert.equal(row.assignedto,"Synthetic Lifecycle Owner","stage assignment is preserved");
+    const logs=typeof row.timelogs==="string"?JSON.parse(row.timelogs):row.timelogs;
+    assert.ok(logs.some(entry=>entry.id==="CI-PRIOR-TIMER"),"existing timer segments remain intact");
+    assert.ok(logs.some(entry=>entry.status==="request"&&entry.endTime),"previous stage timer is closed and retained");
+    assert.ok(row.timerstartedat,"new stage timer starts");
+    const audit=await lifecycleRead.query("SELECT action,\"user\" FROM activity_logs WHERE account_id=$1 AND job_id=$2 AND action LIKE 'Stage advanced to in-progress%'",[manager.accountId,lifecycleJobId]);
+    assert.equal(audit.rowCount,1,"one lifecycle audit event is written");
+    assert.match(audit.rows[0].action,/Stage advanced to in-progress/);
+    assert.equal(audit.rows[0].user,"FFPRO planning confirmation");
+  }finally{await lifecycleRead.end();}
+  console.log("Synthetic FFPRO lifecycle timer, assignment and audit preservation: PASS");
+
   // End-to-end delivery acceptance and invoice approval in the disposable CI database only.
   const commercialJobId=crypto.randomUUID();
   const commercialCreate=await memberRequest("/api/jobs",managerJwt,{method:"POST",body:{

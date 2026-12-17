@@ -99,3 +99,38 @@ test('Changed eligibility prevents queued FFPRO handoff without calling the gate
   assert.equal(called,0);
  }
 });
+
+test('successful FFPRO delivery advances lifecycle only after durable sent acknowledgement',async()=>{
+  const calls=[];let outboxStatus='pending';let callbackObservedStatus='';let gatewayCalls=0;
+  const item={accountId:'acct-1',jobId:'job-1',eventId:'event-1',approvedAt:new Date().toISOString(),commercialSnapshot:{currency:'XCD'}};
+  const db={query:async(sql)=>{
+    calls.push(sql);
+    if(sql.includes('SELECT account_id AS'))return {rows:outboxStatus==='pending'?[item]:[]};
+    if(sql.startsWith('UPDATE tiquet_planning_outbox SET status=\'sending\''))return {rows:[{event_id:'event-1'}]};
+    if(sql.includes('FROM jobs'))return {rows:[{id:'job-1',title:'Synthetic',client:'Synthetic',status:'request',quoteApproved:1,depositPolicy:'waived'}]};
+    if(sql.includes('FROM accounts'))return {rows:[{hub_organization_id:'org-1'}]};
+    if(sql.startsWith('UPDATE tiquet_planning_outbox SET status=\'sent\'')){outboxStatus='sent';return {rows:[]};}
+    if(sql.includes('FROM tiquet_planning_outbox p JOIN jobs'))return {rows:[]};
+    return {rows:[]};
+  }};
+  const result=await sweepTiquetPlanning({db,baseUrl:'https://ffpro.example.test',secret:'x'.repeat(40),
+    fetchImpl:async()=>{gatewayCalls++;return {ok:true,status:201,json:async()=>({projectId:'project-1'})};},
+    onPlanningConfirmed:async()=>{callbackObservedStatus=outboxStatus;}});
+  assert.equal(result.processed,1);assert.equal(gatewayCalls,1);
+  assert.equal(callbackObservedStatus,'sent','canonical stage transition follows durable FFPRO acknowledgement');
+  assert.equal(outboxStatus,'sent');
+});
+
+test('already-sent FFPRO event retries only lifecycle reconciliation and never resends project creation',async()=>{
+  let gatewayCalls=0,callbackCalls=0;
+  const item={accountId:'acct-1',jobId:'job-1',eventId:'event-1',approvedAt:new Date().toISOString()};
+  const db={query:async(sql)=>{
+    if(sql.includes('SELECT account_id AS'))return {rows:[]};
+    if(sql.includes('FROM tiquet_planning_outbox p JOIN jobs'))return {rows:[item]};
+    return {rows:[]};
+  }};
+  const result=await sweepTiquetPlanning({db,baseUrl:'https://ffpro.example.test',secret:'x'.repeat(40),
+    fetchImpl:async()=>{gatewayCalls++;throw Error('sent project must not be recreated');},
+    onPlanningConfirmed:async()=>{callbackCalls++;}});
+  assert.equal(result.processed,0);assert.equal(gatewayCalls,0);assert.equal(callbackCalls,1);
+});
