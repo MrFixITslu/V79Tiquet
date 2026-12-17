@@ -4,10 +4,14 @@ const {Pool}=require('pg');
 if(!process.env.DATABASE_URL)throw new Error('DATABASE_URL is required for finance-review PostgreSQL acceptance.');
 const pool=new Pool({connectionString:process.env.DATABASE_URL,max:8,connectionTimeoutMillis:5000});
 (async()=>{
+ let appDb=null;
  const suffix=crypto.randomUUID(),accountId='finance-review-it-'+suffix,jobId='finance-review-job-'+suffix;
  const ownerId=crypto.randomUUID(),localAdminId=crypto.randomUUID(),managerId=crypto.randomUUID();
  const projectId=crypto.randomUUID(),planningEventId=crypto.randomUUID();
  try{
+  const {default:db,ensureDbReady}=await import('../server/db.js');
+  appDb=db;
+  await ensureDbReady();
   const objects=(await pool.query("SELECT to_regclass('public.tiquet_finance_review_outbox') AS outbox,to_regclass('public.job_payment_positions_v2') AS position_view,to_regclass('public.payment_adjustments') AS adjustments")).rows[0];
   assert.ok(objects.outbox,'finance-review outbox migration must be applied');
   assert.ok(objects.position_view,'versioned payment-position view must remain present');
@@ -24,8 +28,6 @@ const pool=new Pool({connectionString:process.env.DATABASE_URL,max:8,connectionT
    [jobId,new Date().toISOString(),accountId]);
   await pool.query("INSERT INTO tiquet_planning_outbox(account_id,job_id,event_id,approved_at,status,project_id,commercial_snapshot) VALUES($1,$2,$3,$4,'sent',$5,$6::jsonb)",
    [accountId,jobId,planningEventId,new Date().toISOString(),projectId,JSON.stringify({currency:'XCD',agreedValueMinor:50000,depositPolicy:'waived',depositMinor:0})]);
-  const {default:db,ensureDbReady}=await import('../server/db.js');
-  await ensureDbReady();
   const {queueTiquetFinanceReviewEvent}=await import('../server/tiquetFinanceReviewGateway.js');
   const {resolveTiquetFinanceReview}=await import('../server/paymentReconciliation.js');
   const queueOne=()=>db.transaction(tx=>queueTiquetFinanceReviewEvent(tx,{accountId,jobId,status:'review_required',reason:'Concurrent synthetic deposit review',actor:ownerId}));
@@ -59,5 +61,6 @@ const pool=new Pool({connectionString:process.env.DATABASE_URL,max:8,connectionT
   await pool.query('DELETE FROM users WHERE account_id=$1',[accountId]);
   await pool.query('DELETE FROM accounts WHERE id=$1',[accountId]);
   await pool.end();
+  if(appDb?.pool)await appDb.pool.end();
  }
 })().catch(error=>{console.error(error);process.exitCode=1;});
