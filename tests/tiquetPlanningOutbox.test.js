@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {
   planningEventId,planningApprovalPayload,queueTiquetPlanningApproval,deliverPlanningApproval
 } from '../server/tiquetPlanningOutbox.js';
@@ -133,4 +134,12 @@ test('already-sent FFPRO event retries only lifecycle reconciliation and never r
     fetchImpl:async()=>{gatewayCalls++;throw Error('sent project must not be recreated');},
     onPlanningConfirmed:async()=>{callbackCalls++;}});
   assert.equal(result.processed,0);assert.equal(gatewayCalls,0);assert.equal(callbackCalls,1);
+});
+
+
+test('production FFPRO confirmation callback uses the canonical stage lifecycle and automation audit identity',()=>{
+  const server=readFileSync(new URL('../server/index.js',import.meta.url),'utf8');
+  assert.ok(server.includes('onPlanningConfirmed: async ({accountId,jobId})=>{'));
+  assert.ok(server.includes('await updateJobStage(jobId,"in-progress",accountId,"FFPRO planning confirmation");'),
+    'FFPRO confirmation must use canonical timer, assignment, notification and audit lifecycle');
 });
