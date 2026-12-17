@@ -16,6 +16,34 @@ export function depositTerms(job) {
   throw new Error('Unrecognised deposit policy.');
 }
 
+export async function setQuoteDepositPolicy({db,accountId,jobId,policy,actor}) {
+  if (![POLICY_TWENTY_PERCENT,POLICY_WAIVED].includes(policy))
+    throw new DepositPolicyError('INVALID_DEPOSIT_SELECTION',400);
+  if (!accountId || !jobId || !actor) throw new DepositPolicyError('INVALID_REQUEST',400);
+  return db.transaction(async tx => {
+    const row=(await tx.query(
+      'SELECT id,status,quoteApproved,depositPolicy FROM jobs WHERE id=$1 AND account_id=$2 FOR UPDATE',
+      [jobId,accountId])).rows[0];
+    if (!row) throw new DepositPolicyError('JOB_NOT_FOUND',404);
+    if (!['request','estimation'].includes(row.status) || row.quoteApproved)
+      throw new DepositPolicyError('QUOTE_NOT_EDITABLE');
+    const sent=(await tx.query(
+      "SELECT 1 FROM activity_logs WHERE account_id=$1 AND job_id=$2 AND action='Quote link sent to client' LIMIT 1",
+      [accountId,jobId])).rows[0];
+    if (sent) throw new DepositPolicyError('QUOTE_ALREADY_SENT');
+    if (row.depositPolicy===policy) return {policy,unchanged:true};
+    await tx.query('UPDATE jobs SET depositPolicy=$1 WHERE id=$2 AND account_id=$3',
+      [policy,jobId,accountId]);
+    await tx.query(
+      'INSERT INTO activity_logs(id,job_id,action,timestamp,"user",account_id) VALUES($1,$2,$3,$4,$5,$6)',
+      [crypto.randomUUID(),jobId,policy===POLICY_WAIVED
+        ?'Quote deposit explicitly waived before sending'
+        :'Quote requires 20% deposit before project activation',
+        new Date().toISOString(),actor,accountId]);
+    return {policy,unchanged:false};
+  })();
+}
+
 export class DepositPolicyError extends Error {
   constructor(code, status=409) { super(code); this.code=code; this.status=status; }
 }
@@ -59,4 +87,9 @@ export async function setReviewDepositPolicy({db,accountId,jobId,policy,actor}) 
     );
     return {policy,unchanged:false};
   })();
+}
+
+// Approval releases planning only after an explicit waiver or a recorded qualifying deposit.
+export function planningEligibleOnQuoteApproval(job) {
+  return job?.depositPolicy === 'waived' || (job?.depositPolicy === 'twenty_percent' && (job?.depositPaid === true || job?.depositPaid === 1));
 }

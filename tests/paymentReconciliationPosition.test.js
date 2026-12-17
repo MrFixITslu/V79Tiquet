@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {settlementPosition} from '../server/paymentReconciliation.js';
+const position=(overrides={})=>settlementPosition({grossMinor:10000,refundMinor:0,creditMinor:0,adjustmentRevision:0,agreedValueMinor:10000,...overrides});
+test('exact settlement is neither outstanding nor overpaid',()=>{const p=position();assert.equal(p.status,'settled');assert.equal(p.outstandingMinor,0);assert.equal(p.overpaidMinor,0)});
+test('partial payment remains outstanding',()=>{const p=position({grossMinor:2500});assert.equal(p.outstandingMinor,7500);assert.equal(p.status,'outstanding')});
+test('approved refund reopens outstanding balance',()=>{const p=position({refundMinor:2000,adjustmentRevision:1});assert.equal(p.paidMinor,8000);assert.equal(p.outstandingMinor,2000)});
+test('credit note reduces invoice balance without changing cash received',()=>{const p=position({grossMinor:7000,creditMinor:3000,adjustmentRevision:1});assert.equal(p.invoiceMinor,7000);assert.equal(p.status,'settled')});
+test('overpayment is explicit',()=>{const p=position({grossMinor:12000});assert.equal(p.overpaidMinor,2000);assert.equal(p.status,'overpayment')});
+test('refund cannot exceed gross payment',()=>assert.throws(()=>position({refundMinor:10001}),/reconciliation/));
+test('credit cannot exceed agreed invoice',()=>assert.throws(()=>position({creditMinor:10001}),/reconciliation/));
+test('negative and fractional minor units are rejected',()=>{assert.throws(()=>position({grossMinor:-1}),/reconciliation/);assert.throws(()=>position({grossMinor:1.5}),/reconciliation/)});

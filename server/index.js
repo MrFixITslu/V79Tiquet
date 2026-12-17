@@ -1,3 +1,5 @@
+import {moneyMinor} from "./jobCommercialLifecycle.js";
+import {paymentPosition} from "./paymentReconciliation.js";
 import { isApprovedWebsiteConversion } from "./websiteIntakeContract.js";
 import { createTiquetAuthentication } from "./hubAwareAuthentication.js";
 import { invoiceReference, invoiceRecipient, validateInvoice, renderInvoicePdf } from "./invoiceDocuments.js";
@@ -45,7 +47,7 @@ import {queueTiquetPlanningApproval} from "./tiquetPlanningOutbox.js";
 import {sweepTiquetPlanning} from "./tiquetPlanningSweep.js";
 import {queueTiquetPlanningClosure,sweepTiquetPlanningClosure} from "./tiquetPlanningClosure.js";
 import {proxyPlanningFiles,PlanningFileProxyError} from "./tiquetPlanningFilesProxy.js";
-import {depositTerms,setReviewDepositPolicy,DepositPolicyError} from "./tiquetDepositPolicy.js";
+import {depositTerms,setReviewDepositPolicy,setQuoteDepositPolicy,DepositPolicyError,planningEligibleOnQuoteApproval} from "./tiquetDepositPolicy.js";
 import {safeCallbackSecret,parsePlanningCallback,applyTiquetReviewCallback,ReviewCallbackError} from "./tiquetReviewCallback.js";
 import { logger } from "./logger.js";
 import platformRoutes from "./platform.js";
@@ -2591,81 +2593,74 @@ app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"
   const reference = String(body.reference || "").trim().slice(0, 120) || null;
   const note = String(body.note || "").trim().slice(0, 500) || null;
   const receivedAt = body.receivedAt ? new Date(body.receivedAt) : new Date();
-  const allowedMethods = new Set(["cash", "bank_transfer", "card_external", "cheque", "other"]);
+  // External card receipts must use the independently verified provider flow, never manual entry.
+  const allowedMethods = new Set(["cash", "bank_transfer", "cheque", "other"]);
 
   if (!jobId || !Number.isFinite(amount) || amount <= 0) {
     return badRequest(res, "A valid job and payment amount are required");
   }
   if (!allowedMethods.has(method)) return badRequest(res, "Invalid payment method");
+  if(method==="bank_transfer"&&!reference)return badRequest(res,"A verified bank transfer reference is required.");
+  try{moneyMinor(amount);}catch{return badRequest(res,"Use an exact amount with no more than two decimal places.");}
   if (Number.isNaN(receivedAt.getTime()) || receivedAt.getTime() > Date.now() + 24 * 60 * 60 * 1000) {
     return badRequest(res, "Invalid payment date");
   }
 
   try {
-    const job = await db.prepare("SELECT * FROM jobs WHERE id = ? AND account_id = ?").get(jobId, req.accountId);
-    if (!job) return res.status(404).json({ error: "Job not found" });
-    if (job.status === "cancelled") return res.status(409).json({
-      error: "Cannot record a new payment against a cancelled ticket.",
-      code: "CANCELLED_TICKET"
-    });
-
-    const jobValue = Math.max(0, Number(job.amount || 0));
-    if (jobValue <= 0) return res.status(409).json({
-      error: "Set the job or invoice amount before recording a payment.",
-      code: "JOB_AMOUNT_REQUIRED"
-    });
-
-    const alreadyPaid = await recordedPaymentTotal(job.id, req.accountId);
-    const outstanding = Math.max(0, jobValue - alreadyPaid);
-    if (outstanding <= 0.005) {
-      return res.status(409).json({ error: "This job is already fully paid.", code: "ALREADY_PAID" });
+    const result = await db.transaction(async tx=>{
+      const job=await tx.prepare("SELECT * FROM jobs WHERE id=? AND account_id=? FOR UPDATE").get(jobId,req.accountId);
+      const reject=(statusCode,code,message)=>{throw Object.assign(new Error(message),{statusCode,code});};
+      if(!job)reject(404,"JOB_NOT_FOUND","Job not found.");
+      if(job.status==="cancelled")reject(409,"CANCELLED_TICKET","Cannot record payment against a cancelled ticket.");
+      const jobValue=Number(job.amount);
+      if(!Number.isFinite(jobValue)||jobValue<=0)reject(409,"JOB_AMOUNT_REQUIRED","Record the agreed job amount first.");
+      const settings=await tx.prepare("SELECT currency FROM settings WHERE account_id=?").get(req.accountId);
+      if(!["XCD","USD"].includes(settings?.currency))reject(409,"CURRENCY_REQUIRED","Record the actual workspace currency.");
+      if(method==="card_external"&&reference){
+        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['wipay:transaction:'+reference]);
+        const provider=await tx.prepare("SELECT payment_id FROM verified_provider_payment_receipts WHERE provider_transaction_id=?").get(reference);
+        if(provider)reject(409,"PROVIDER_REFERENCE_CONFLICT","Provider receipt already recorded; reconcile before proceeding.");
+      }
+      if(method==="bank_transfer"){
+        // Account-wide lock prevents one bank reference being posted to two jobs.
+        await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(JSON.stringify([req.accountId,"bank_transfer",reference]));
+        const duplicate=await tx.prepare("SELECT id,jobId,amount FROM payments WHERE account_id=? AND method='bank_transfer' AND reference=? AND status='recorded'").get(req.accountId,reference);
+        if(duplicate){
+          if(duplicate.jobId!==job.id||moneyMinor(Number(duplicate.amount))!==moneyMinor(amount))
+            reject(409,"PAYMENT_REFERENCE_CONFLICT","Bank reference already recorded; reconcile before proceeding.");
+          return {job,id:duplicate.id,duplicate:true};
+        }
+      }
+      const position=await paymentPosition(tx,req.accountId,job.id);
+      const alreadyPaidMinor=position.paidMinor;
+      const amountMinor=moneyMinor(amount),valueMinor=position.invoiceMinor;
+      if(position.status==='overpayment')reject(409,"OVERPAYMENT_REVIEW","Reconcile existing overpayment before recording a new manual payment.");
+      if(alreadyPaidMinor>=valueMinor)reject(409,"ALREADY_PAID","Job is already fully paid.");
+      if(amountMinor>valueMinor-alreadyPaidMinor)reject(409,"OVERPAYMENT","Payment exceeds outstanding balance.");
+      const id=uuidv4(),recordedAt=new Date().toISOString(),ffproEventId=generateEventId();
+      await tx.prepare(`INSERT INTO payments (id,jobId,amount,method,reference,note,receivedAt,recordedAt,recordedBy,status,ffproSyncStatus,ffproEventId,account_id,payment_currency)
+        VALUES (?,?,?,?,?,?,?,?,?,'recorded','pending',?,?,?)`).run(id,job.id,amount,method,reference,note,receivedAt.toISOString(),recordedAt,req.user?.email||req.user?.id,ffproEventId,req.accountId,settings.currency);
+      const totalPaid=(alreadyPaidMinor+amountMinor)/100;
+      const terms=depositTerms(job);
+      if(terms.amount>0&&totalPaid+0.005>=terms.amount&&!job.depositPaid)
+        await tx.prepare("UPDATE jobs SET depositPaid=1 WHERE id=? AND account_id=?").run(job.id,req.accountId);
+      // Record payment and release planning in the same transaction.
+      // The planning outbox has a unique (account_id,job_id) constraint.
+      if(job.quoteApproved && job.depositPolicy==="twenty_percent" &&
+         terms.amount>0 && totalPaid+0.005>=terms.amount){
+        await queueTiquetPlanningApproval(tx,{
+          jobId:job.id,accountId:req.accountId,approvedAt:recordedAt
+        });
+      }
+      await tx.prepare('INSERT INTO activity_logs (id,job_id,action,timestamp,"user",account_id) VALUES (?,?,?,?,?,?)')
+        .run(uuidv4(),job.id,`Payment recorded: ${amount.toFixed(2)} via ${method.replace(/_/g," ")}`,recordedAt,req.user?.email||req.user?.id,req.accountId);
+      return {job,id,ffproEventId,totalPaid,jobValue:valueMinor/100,duplicate:false};
+    })();
+    const {job,id,ffproEventId,totalPaid,jobValue}=result;
+    if(result.duplicate){
+      const payment=await db.prepare("SELECT * FROM payments WHERE id=? AND account_id=?").get(id,req.accountId);
+      return res.json({payment,job,summary:await paymentSummary(job),alreadyRecorded:true});
     }
-    if (amount - outstanding > 0.005) {
-      return res.status(409).json({
-        error: `Payment exceeds the outstanding balance by ${(amount - outstanding).toFixed(2)}.`,
-        code: "OVERPAYMENT"
-      });
-    }
-
-    const id = uuidv4();
-    const recordedAt = new Date().toISOString();
-    const ffproEventId = generateEventId();
-    await db.prepare(`
-      INSERT INTO payments
-        (id, jobId, amount, method, reference, note, receivedAt, recordedAt, recordedBy, status, ffproSyncStatus, ffproEventId, account_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', 'pending', ?, ?)
-    `).run(
-      id,
-      job.id,
-      amount,
-      method,
-      reference,
-      note,
-      receivedAt.toISOString(),
-      recordedAt,
-      req.user?.email || req.user?.id || "Team",
-      ffproEventId,
-      req.accountId
-    );
-
-    const totalPaid = alreadyPaid + amount;
-        const terms = depositTerms(job);
-    const depositThreshold = terms.amount;
-    if (depositThreshold > 0 && totalPaid + 0.005 >= depositThreshold && !job.depositPaid) {
-      await db.prepare("UPDATE jobs SET depositPaid = 1 WHERE id = ? AND account_id = ?")
-        .run(job.id, req.accountId);
-    }
-
-    await db.prepare(
-      "INSERT INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (?, ?, ?, ?, ?, ?)"
-    ).run(
-      uuidv4(),
-      job.id,
-      `Payment recorded: ${amount.toFixed(2)} via ${method.replace(/_/g, " ")}${reference ? ` (${reference})` : ""}`,
-      recordedAt,
-      req.user?.email || "Team",
-      req.accountId
-    );
 
     const settings = await db.prepare("SELECT currency FROM settings WHERE account_id = ?").get(req.accountId);
     await safeQueuePlatformEvent({
@@ -2684,8 +2679,12 @@ app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"
       }
     });
 
-    if (totalPaid + 0.005 >= jobValue && ["invoiced", "completed"].includes(job.status)) {
-      await updateJobStage(job.id, "paid", req.accountId, req.user?.email || "Team");
+    // Settlement is retained even when acceptance/issuance is pending.
+    // Never claim delivery merely because money arrived.
+    if(totalPaid+0.005>=jobValue && ["invoiced","completed"].includes(job.status)&&job.invoiceSentAt){
+      try{await assertDeliveryAccepted(db,req.accountId,job.id);
+        await updateJobStage(job.id,"paid",req.accountId,req.user?.email||"Team");
+      }catch(error){logger.warn("Payment recorded; lifecycle requires reconciliation",{jobId:job.id,code:error?.code||"DELIVERY_OR_STAGE_PENDING"});}
     }
 
     triggerFfproPaymentSync(id, req.accountId).catch(err => {
@@ -2700,6 +2699,7 @@ app.post("/api/payments", authenticateToken, requireAnyPagePermission("invoices"
       summary: await paymentSummary(refreshedJob)
     });
   } catch (error) {
+    if(error?.statusCode)return res.status(error.statusCode).json({error:error.message,code:error.code});
     res.status(500).json({ error: isProduction ? "Internal Server Error" : error.message });
   }
 });
@@ -4056,41 +4056,30 @@ app.get("/api/portal/:token", async (req, res) => {
   }
 });
 
-app.post("/api/portal/:token/approve-quote", portalActionLimiter, async (req, res) => {
-  try {
-    const job = await getActivePortalJob(req.params.token);
-    if (!job) return res.status(404).json({ error: "Invalid or expired link" });
-    if (isHubHelpPortalJob(job)) return res.status(403).json({ error: "Billing and quote actions are unavailable for support tickets." });
-
-    if (!job.quoteApproved) {
-      if (job.status === "request" || job.status === "estimation") {
-        await updateJobStage(job.id, "in-progress", job.account_id, "Client Portal");
-      }
-      // Approval and durable planning event are committed together. The
-      // FFPRO project may be created later by the retry worker.
-      await db.transaction(async (tx) => {
-        const planningConfigured = Boolean(
-          process.env.FFPRO_PLANNING_GATEWAY_URL &&
-          String(process.env.FFPRO_PLANNING_GATEWAY_SECRET || "").length >= 32
-        );
-        await tx.prepare(
-          "UPDATE jobs SET quoteApproved = 1, depositPolicy = CASE " +
-          "WHEN ? = 1 THEN COALESCE(depositPolicy,'review_pending') ELSE depositPolicy END " +
-          "WHERE id = ? AND account_id = ?"
-        ).run(planningConfigured ? 1 : 0, job.id, job.account_id);
-        await queueTiquetPlanningApproval(tx, {
-          jobId: job.id, accountId: job.account_id, approvedAt: new Date().toISOString()
-        });
-      })();
-      await db.prepare(
-        "INSERT INTO activity_logs (id, job_id, action, timestamp, user, account_id) VALUES (?, ?, ?, ?, ?, ?)"
-      ).run(uuidv4(), job.id, "Quote approved by client", new Date().toISOString(), "Client", job.account_id);
-    }
-
-    res.json({ success: true, alreadyApproved: Boolean(job.quoteApproved) });
-  } catch (error) {
-    res.status(500).json({ error: isProduction ? "Internal Server Error" : error.message });
-  }
+app.post("/api/portal/:token/approve-quote", portalActionLimiter, async (req,res)=>{
+ try{
+  const job=await getActivePortalJob(req.params.token);
+  if(!job||isHubHelpPortalJob(job))return res.status(404).json({error:"Quote unavailable"});
+  const result=await db.transaction(async tx=>{
+   const locked=await tx.prepare("SELECT * FROM jobs WHERE id=? AND account_id=? AND secureToken=? AND secureTokenRevokedAt IS NULL FOR UPDATE").get(job.id,job.account_id,req.params.token);
+   if(!locked||locked.status==="cancelled"||!(Date.parse(locked.secureTokenExpires)>Date.now()))throw Object.assign(Error("Quote link expired"),{statusCode:404});
+   if(locked.quoteApproved)return {alreadyApproved:true};
+   if(!["request","estimation"].includes(locked.status))throw Object.assign(Error("Quote is not awaiting approval"),{statusCode:409});
+   if(!["twenty_percent","waived"].includes(locked.depositPolicy))throw Object.assign(Error("Deposit terms must be confirmed before quote approval"),{statusCode:409,code:"DEPOSIT_POLICY_REQUIRED"});
+   const now=new Date().toISOString();
+   await tx.prepare("UPDATE jobs SET quoteApproved=1,depositPolicy=COALESCE(depositPolicy,'review_pending') WHERE id=? AND account_id=?").run(locked.id,locked.account_id);
+   // A documented waiver satisfies the deposit gate without recording a payment.
+   if(planningEligibleOnQuoteApproval(locked)){
+    await queueTiquetPlanningApproval(tx,{jobId:locked.id,accountId:locked.account_id,approvedAt:now});
+   }
+   // Approval alone cannot activate work or create an FFPRO project.
+   // A separately verified deposit or explicit waiver is required.
+   await tx.prepare('INSERT INTO activity_logs(id,job_id,action,timestamp,"user",account_id) VALUES(?,?,?,?,?,?)')
+    .run(uuidv4(),locked.id,(locked.depositPolicy==="waived"?"Quote accepted; deposit waived; project planning queued":"Quote accepted; deposit verification pending before project handoff"),now,"Client",locked.account_id);
+   return {alreadyApproved:false};
+  })();
+  return res.json({success:true,...result,stagePending:true,depositVerificationRequired:job.depositPolicy!=="waived"});
+ }catch(error){return workflowErrorResponse(res,error);}
 });
 
 async function startPortalWipayCheckout(req, res, paymentKind) {
