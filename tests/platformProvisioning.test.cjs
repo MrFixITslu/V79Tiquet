@@ -160,7 +160,19 @@ async function memberRequest(pathname, token, { method = "GET", body } = {}) {
   const bankRef = "CI-SYNTH-"+crypto.randomUUID();
   const paymentBody = {jobId:quoteJobId,amount:10,method:"bank_transfer",reference:bankRef};
   const postPayment = (body) => memberRequest("/api/payments",managerJwt,{method:"POST",body});
-  assert.equal((await postPayment(paymentBody)).status,201,"partial synthetic deposit recorded");
+  const noCurrency=await postPayment(paymentBody);
+  assert.equal(noCurrency.status,409,"payment must not assume a currency");
+  assert.equal((await noCurrency.json()).code,"CURRENCY_REQUIRED");
+  const ownerJwt=memberToken(a,email);
+  const configured=await memberRequest("/api/settings",ownerJwt,{method:"PUT",body:{
+    name:"Tiquet Business A",address:"Synthetic CI",email:"synthetic@example.test",phone:"",
+    logoUrl:"",website:"",paymentTerms:"Net 30",currency:"XCD",taxRate:0
+  }});
+  assert.equal(configured.status,200,"owner configures actual workspace currency");
+  const partial=await postPayment(paymentBody);
+  const partialPayload=await partial.json();
+  assert.equal(partial.status,201,"partial synthetic deposit recorded: "+(partialPayload.code||"unexpected response"));
+
   const replay = await postPayment(paymentBody);
   assert.equal(replay.status,200,"same bank evidence is idempotent");
   assert.equal((await replay.json()).alreadyRecorded,true);
