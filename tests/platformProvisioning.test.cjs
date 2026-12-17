@@ -234,8 +234,9 @@ async function memberRequest(pathname, token, { method = "GET", body } = {}) {
     await testDb.query("UPDATE jobs SET quoteApproved=1,depositPolicy='twenty_percent' WHERE id=$1 AND account_id=$2",
       [commercialJobId,manager.accountId]);
     const planningAt=new Date().toISOString();
-    await testDb.query("INSERT INTO tiquet_planning_outbox(account_id,job_id,event_id,approved_at,status,project_id,delivered_at) VALUES($1,$2,$3,$4,'sent',$5,$4)",
-      [manager.accountId,commercialJobId,"CI-PLAN-"+crypto.randomUUID(),planningAt,"CI-PROJECT-"+crypto.randomUUID()]);
+    const deliveredAt=new Date().toISOString();
+    await testDb.query("INSERT INTO tiquet_planning_outbox(account_id,job_id,event_id,approved_at,status,project_id,delivered_at) VALUES($1,$2,$3,$4,'sent',$5,$6)",
+      [manager.accountId,commercialJobId,"CI-PLAN-"+crypto.randomUUID(),planningAt,"CI-PROJECT-"+crypto.randomUUID(),deliveredAt]);
   }finally{await testDb.end();}
   const deliverySubmission=await memberRequest("/api/jobs/"+commercialJobId+"/delivery-submission",managerJwt,
     {method:"POST",body:{evidenceReference:"CI-DELIVERY-"+crypto.randomUUID()}});
