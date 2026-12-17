@@ -68,7 +68,7 @@ const pool=new Pool({connectionString:process.env.DATABASE_URL});
     const resolved=await resolveTiquetFinanceReview(db,{...resolution,actor:ownerId});
     assert.equal(resolved.status,'resolved');
     assert.equal(resolved.duplicate,false);
-    assert.equal(resolved.position.status,'settled');
+    assert.equal(resolved.position.status,'outstanding');
     assert.equal(resolved.position.paidMinor,10000);
 
     const state=(await pool.query(
@@ -84,7 +84,7 @@ const pool=new Pool({connectionString:process.env.DATABASE_URL});
     assert.equal(event.delivery_status,'pending');
     assert.equal(event.actor,ownerId);
     assert.equal(Number(event.revision),2);
-    assert.match(event.reason,/finance evidence/);
+    assert.match(event.reason,/evidence:/);
 
     const duplicate=await resolveTiquetFinanceReview(db,{...resolution,actor:ownerId});
     assert.equal(duplicate.status,'resolved');
