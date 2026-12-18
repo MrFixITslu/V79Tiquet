@@ -51,6 +51,10 @@ COPY server/ ./server/
 COPY scripts/ ./scripts/
 COPY --from=builder /app/dist ./dist
 
+# Public assets must be readable by the non-root runtime user.
+RUN find /app/dist -type d -exec chmod 755 {} + && \
+    find /app/dist -type f -exec chmod 644 {} +
+
 # Runtime volumes (mounted by docker-compose): /app/data holds the SQLite
 # file, /app/uploads holds uploaded job/client files.
 RUN mkdir -p data uploads logs && chown appuser:appgroup data uploads logs
