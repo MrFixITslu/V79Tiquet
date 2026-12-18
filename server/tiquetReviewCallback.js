@@ -29,7 +29,7 @@ export async function applyTiquetReviewCallback({db,event,afterCommit}) {
       'FROM tiquet_planning_outbox o '+
       'JOIN jobs j ON j.id=o.job_id AND j.account_id=o.account_id '+
       'JOIN accounts a ON a.id=o.account_id '+
-      'WHERE j.id=$1 AND o.project_id=$2 AND a.hub_organization_id=$3 '+
+      'WHERE j.id=$1 AND o.project_id=$2 AND a.hub_organization_id=$3 AND o.hub_organization_id=$3 '+
       "AND o.status='sent' FOR UPDATE OF j",
       [event.jobId,event.projectId,event.organizationId]
     );

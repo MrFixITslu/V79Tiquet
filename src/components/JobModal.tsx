@@ -1,4 +1,5 @@
 import React from "react";
+import {mayLeaveDrafts} from "../unsavedDraft";
 import { Job, Employee, Client } from "../types";
 import { X } from "lucide-react";
 import { JobRequestForm } from "./JobRequestForm";
@@ -12,7 +13,7 @@ export function JobModal({
 }: {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (job: Omit<Job, "id" | "createdAt">) => void;
+  onSave: (job: Job) => Promise<void>;
   employees: Employee[];
   clients: Client[];
 }) {
@@ -26,7 +27,7 @@ export function JobModal({
             New Job Request
           </h3>
           <button
-            onClick={onClose}
+            onClick={()=>{if(mayLeaveDrafts())onClose();}}
             className="text-slate-400 hover:text-slate-600 p-1 rounded-full hover:bg-slate-100 transition-colors"
           >
             <X className="w-5 h-5" />
@@ -37,8 +38,8 @@ export function JobModal({
           <JobRequestForm 
             employees={employees}
             clients={clients}
-            onSave={(job) => {
-              onSave(job);
+            onSave={async(job) => {
+              await onSave(job);
               onClose();
             }} 
             className="border-none shadow-none rounded-none"

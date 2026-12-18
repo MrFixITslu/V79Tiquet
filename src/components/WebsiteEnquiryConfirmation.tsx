@@ -51,14 +51,16 @@ export function WebsiteEnquiryConfirmation({
     if (!canConfirmCustomer || working) return;
     setWorking(true); setFeedback(null);
     try {
-      const result = await api.post<{ acknowledged: boolean }>(
+      const result = await api.post<{ acknowledged: boolean; retryScheduled: boolean; requiresReview: boolean }>(
         "/jobs/" + encodeURIComponent(job.id) + "/retry-acknowledgement"
       );
       await onChanged?.();
       setFeedback({ error: !result.acknowledged,
         message: result.acknowledged
           ? "Email service accepted the acknowledgement. Inbox delivery is not yet confirmed."
-          : "Acknowledgement is queued for another attempt." });
+          : result.requiresReview ? "Delivery is unconfirmed. Review the email-service evidence before any resend."
+          : result.retryScheduled ? "Acknowledgement is queued for another attempt."
+          : "Acknowledgement state changed. Reload before taking further action." });
     } catch (error: any) {
       setFeedback({ error: true, message: error.message || "Could not retry the acknowledgement." });
     } finally { setWorking(false); }
@@ -84,10 +86,11 @@ export function WebsiteEnquiryConfirmation({
         <p className="flex items-center gap-2">
           <Mail className="w-4 h-4" />
           Acknowledgement: <strong>{job.websiteAckStatus === "sent" ? "Accepted by email service" :
-            job.websiteAckStatus === "failed" ? "Retry required" :
+            job.websiteAckStatus === "not_sent" ? "Not sent; retry available" :
+            ["failed", "requires_review"].includes(job.websiteAckStatus || "") ? "Delivery review required" :
               job.websiteAckStatus === "sending" ? "Sending" : "Queued"}</strong>
         </p>
-        {job.websiteAckStatus === "failed" && canConfirmCustomer && (
+        {job.websiteAckStatus === "not_sent" && canConfirmCustomer && (
           <button type="button" onClick={retryAcknowledgement} disabled={working}
             className="mt-2 text-indigo-700 font-semibold flex items-center gap-2 disabled:opacity-50">
             <RefreshCw className="w-3.5 h-3.5" /> Retry acknowledgement

@@ -574,6 +574,7 @@ function TemplatesSection() {
 function NewsletterSection({ industries }: { industries: Industry[] }) {
   const [industryId, setIndustryId] = useState<string>("");
   const [sending, setSending] = useState(false);
+  const [preview,setPreview]=useState<{subject:string;body:string;recipientCount:number;deliveryEnabled:false}|null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [sends, setSends] = useState<NewsletterSend[]>([]);
   const [loadingSends, setLoadingSends] = useState(true);
@@ -592,23 +593,14 @@ function NewsletterSection({ industries }: { industries: Industry[] }) {
 
   useEffect(() => { loadSends(); }, []);
 
-  const handleBroadcast = async () => {
-    const groupLabel = industryId ? industries.find((i) => i.id === industryId)?.name || "that group" : "all opted-in clients";
-    if (!confirm(`Send the current newsletter template to ${groupLabel}? This can't be undone.`)) return;
-
-    setSending(true);
-    setMessage(null);
+  const handlePreview = async () => {
+    setSending(true);setMessage(null);setPreview(null);
     try {
-      const result = await api.post<{ started: boolean; recipientCount: number }>("/newsletter/broadcast", {
-        industryId: industryId || null,
-      });
-      setMessage(`Sending to ${result.recipientCount} client${result.recipientCount === 1 ? "" : "s"}...`);
-      setTimeout(loadSends, 4000);
-    } catch (e: any) {
-      setMessage(e.message || "Failed to start broadcast.");
-    } finally {
-      setSending(false);
-    }
+      const result=await api.post<{subject:string;body:string;recipientCount:number;deliveryEnabled:false}>("/newsletter/preview",{industryId:industryId||null});
+      setPreview(result);
+      setMessage("Preview only. No email has been sent.");
+    }catch(e:any){setMessage(e.message||"Preview unavailable.");}
+    finally{setSending(false);}
   };
 
   return (
@@ -616,18 +608,18 @@ function NewsletterSection({ industries }: { industries: Industry[] }) {
       <div className="md:col-span-1">
         <h3 className="text-lg font-semibold text-slate-900 mb-2">Newsletter Broadcast</h3>
         <p className="text-sm text-slate-500">
-          Sends the saved Newsletter template (edit it above) to opted-in clients. Edit the template
-          any time between broadcasts — a snapshot of what was sent is kept in the history below.
+          Preview the saved newsletter template and count opted-in clients. Broadcast delivery is disabled pending verified delivery controls.
         </p>
       </div>
       <div className="md:col-span-2 space-y-4">
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
           <div className="flex items-end gap-3">
             <div className="flex-1 space-y-1">
-              <label className="block text-xs font-bold text-slate-400 uppercase tracking-widest">Send to</label>
+              <label className="block text-xs font-bold text-slate-400 uppercase tracking-widest">Preview audience</label>
               <select
                 value={industryId}
-                onChange={(e) => setIndustryId(e.target.value)}
+                disabled={sending}
+                onChange={(e) => {setIndustryId(e.target.value);setPreview(null);setMessage(null);}}
                 className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 outline-none text-sm"
               >
                 <option value="">All opted-in clients</option>
@@ -637,22 +629,27 @@ function NewsletterSection({ industries }: { industries: Industry[] }) {
               </select>
             </div>
             <button
-              onClick={handleBroadcast}
+              onClick={handlePreview}
               disabled={sending}
               className="px-6 py-2 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-md transition-all disabled:opacity-50 flex items-center gap-2"
             >
               <Send className="w-4 h-4" />
-              {sending ? "Starting..." : "Broadcast"}
+              {sending ? "Loading..." : "Preview"}
             </button>
           </div>
-          {message && <p className="text-sm text-slate-500">{message}</p>}
+          {message && <p role="status" className="text-sm text-slate-500">{message}</p>}
+          {preview && <div className="rounded-xl border border-slate-200 p-4 space-y-2 text-sm">
+            <p className="font-semibold">{preview.recipientCount} opted-in recipient(s)</p>
+            <p className="font-semibold whitespace-pre-wrap">{preview.subject}</p>
+            <p className="whitespace-pre-wrap break-words">{preview.body}</p>
+          </div>}
 
           <div className="pt-4 border-t border-slate-100">
-            <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3">Recent Sends</h4>
+            <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3">Historical broadcast attempts</h4>
             {loadingSends ? (
               <div className="py-4 flex justify-center"><Loader2 className="w-4 h-4 animate-spin text-slate-400" /></div>
             ) : sends.length === 0 ? (
-              <p className="text-sm text-slate-400 italic">No broadcasts sent yet.</p>
+              <p className="text-sm text-slate-400 italic">No historical broadcast attempts.</p>
             ) : (
               <div className="space-y-2">
                 {sends.map((s) => (
@@ -660,7 +657,7 @@ function NewsletterSection({ industries }: { industries: Industry[] }) {
                     <div>
                       <div className="font-medium text-slate-700">{s.subject}</div>
                       <div className="text-xs text-slate-400">
-                        {new Date(s.sentAt).toLocaleString()} · {s.recipientCount} recipient{s.recipientCount === 1 ? "" : "s"}
+                        {new Date(s.sentAt).toLocaleString()} · {s.recipientCount} intended recipient{s.recipientCount === 1 ? "" : "s"} (delivery unverified)
                         {s.industryId ? ` · ${industries.find((i) => i.id === s.industryId)?.name || "a group"}` : " · all clients"}
                       </div>
                     </div>

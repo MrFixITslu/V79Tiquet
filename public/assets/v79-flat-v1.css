@@ -1,0 +1,399 @@
+/* V79 flat design v1 — staging review; presentation only. */
+@media screen {
+html[data-v79-design]{
+ --ds-canvas:#f3f6f8;--ds-surface:#ffffff;--ds-soft:#eaf0f3;--ds-text:#071d32;--ds-muted:#485e70;--ds-line:#cbd5dc;--ds-control:#697d8b;--ds-action:#0055a5;--ds-on-action:#fff;--ds-teal:#006b70;--ds-good-bg:#e2f4f2;--ds-warn:#7d3c13;--ds-warn-bg:#fff0e4;--ds-danger:#a32336;--ds-danger-bg:#fcebf0;--ds-rail:#071d32;--ds-rail-text:#eef6fc;--ds-rail-muted:#b5c8d9;
+ color-scheme:light;
+}
+html[data-v79-design][data-v79-appearance=dark]{
+ --ds-canvas:#0b1723;--ds-surface:#122536;--ds-soft:#1b3346;--ds-text:#eff6fc;--ds-muted:#bdcddd;--ds-line:#3b566a;--ds-control:#879eaf;--ds-action:#9bceff;--ds-on-action:#071d32;--ds-teal:#8fe0d8;--ds-good-bg:#163d40;--ds-warn:#ffd0a5;--ds-warn-bg:#45301f;--ds-danger:#ffb5c4;--ds-danger-bg:#482932;
+ color-scheme:dark;
+}
+html[data-v79-design],html[data-v79-design] body{background-color:var(--ds-canvas)!important;color:var(--ds-text)!important}
+html[data-v79-design] body{font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:16px}
+html[data-v79-design] :is(.v79-shell,.v79-workspace,.v79-tiquet-app,.v79-ffpro-app,.v79-marketing-app,.v79-academy-app,.v79-academy-public,.v79-academy-classroom,#app,body){
+ --v79-canvas:var(--ds-canvas)!important;--v79-bg:var(--ds-canvas)!important;--v79-ink:var(--ds-text)!important;--v79-muted:var(--ds-muted)!important;--v79-panel:var(--ds-surface)!important;--v79-panel-2:var(--ds-soft)!important;--v79-panel2:var(--ds-soft)!important;--v79-border:var(--ds-line)!important;--v79-border-dark:var(--ds-line)!important;--v79-line:var(--ds-line)!important;--v79-surface:var(--ds-surface)!important;--v79-soft:var(--ds-soft)!important;--v79-blue:var(--ds-action)!important;--v79-accent:var(--ds-action)!important;--v79-good:var(--ds-teal)!important;--v79-good-bg:var(--ds-good-bg)!important;--v79-warn:var(--ds-warn)!important;--v79-warn-bg:var(--ds-warn-bg)!important;--v79-danger:var(--ds-danger)!important;--v79-shadow:none!important;
+ --canvas:var(--ds-canvas)!important;--surface:var(--ds-surface)!important;--soft:var(--ds-soft)!important;--ink:var(--ds-text)!important;--muted:var(--ds-muted)!important;--line:var(--ds-line)!important;--blue:var(--ds-action)!important;--green:var(--ds-teal)!important;--green-bg:var(--ds-good-bg)!important;--amber:var(--ds-warn)!important;--amber-bg:var(--ds-warn-bg)!important;--danger:var(--ds-danger)!important;
+ --academy-bg:var(--ds-canvas)!important;--academy-panel:var(--ds-surface)!important;--academy-border:var(--ds-line)!important;--academy-blue:var(--ds-action)!important;--academy-teal:var(--ds-teal)!important;
+ --bg:var(--ds-canvas)!important;--ice:var(--ds-soft)!important;--white:var(--ds-surface)!important;--teal:var(--ds-teal)!important;--tealDark:var(--ds-teal)!important;--sky:var(--ds-soft)!important;--radius:6px!important;--shadow:none!important;
+ background-color:var(--ds-canvas)!important;color:var(--ds-text)!important
+}
+html[data-v79-design] :is(.v79-shell,.v79-tiquet-app){height:calc(100dvh - 48px)!important;min-height:calc(100dvh - 48px)!important}
+html[data-v79-design] :is(h1,h2,h3,h4){font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:-.025em}
+html[data-v79-design] :is(input,textarea,select):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=hidden]){
+ background-color:var(--ds-surface)!important;color:var(--ds-text)!important;border-color:var(--ds-control)!important;font-size:16px!important;min-height:44px;caret-color:var(--ds-action)
+}
+html[data-v79-design] :is(input,textarea)::placeholder{color:var(--ds-muted)!important;opacity:1!important}
+html[data-v79-design] :is(input,select,textarea):focus-visible,html[data-v79-design] :is(button,a,[tabindex]):focus-visible{outline:3px solid var(--ds-action)!important;outline-offset:3px}
+html[data-v79-design] :is(.text-xs,.text-sm,[class~="text-[8px]"],[class~="text-[9px]"],[class~="text-[10px]"],[class~="text-[11px]"],[class~="text-[12px]"],[class~="text-[13px]"]){font-size:14px!important;line-height:1.5!important}
+html[data-v79-design] :is(.bg-white,.bg-slate-50,.bg-slate-100,.bg-slate-800,.bg-slate-900,.bg-slate-950,.bg-stone-50,.bg-stone-100,.bg-gray-50,.bg-gray-100,.bg-gray-900,.bg-zinc-900,[class~="bg-[#07111f]"],[class~="bg-[#06101d]"],[class~="bg-[#091728]"],[class~="bg-[#0b1a2c]"],[class~="bg-[#07121f]"],[class~="bg-[#10243b]"],[class~="bg-[#0a1727]"],[class~="bg-[#050d17]"],[class~="bg-[#081422]"],[class~="bg-[#faf8f4]"],[class~="bg-[#f6f8fc]"]){background-color:var(--ds-surface)!important}
+html[data-v79-design] :is(.text-slate-950,.text-slate-900,.text-slate-800,.text-slate-700,.text-slate-100,.text-slate-200,.text-stone-900,.text-stone-800,.text-gray-900,.text-gray-800,.text-zinc-900,.text-white){color:var(--ds-text)!important}
+html[data-v79-design] :is(.text-slate-600,.text-slate-500,.text-slate-400,.text-slate-300,.text-stone-600,.text-stone-500,.text-gray-600,.text-gray-500,.text-gray-400,.muted){color:var(--ds-muted)!important}
+html[data-v79-design] :is(.border-slate-100,.border-slate-200,.border-slate-300,.border-slate-700,.border-slate-800,.border-stone-200,.border-gray-200){border-color:var(--ds-line)!important}
+html[data-v79-design] :is(.text-blue-300,.text-blue-400,.text-blue-500,.text-blue-600,.text-blue-700,.text-cyan-300,.text-cyan-400,.text-cyan-600,.text-cyan-700,.text-sky-300,.text-indigo-600,[class~="text-[#55c7ff]"],[class~="text-[#65c9ff]"],[class~="text-[#0A86FF]"]){color:var(--ds-action)!important}
+html[data-v79-design] :is(.text-emerald-300,.text-emerald-400,.text-emerald-500,.text-emerald-600,.text-emerald-700,.text-green-500,.text-teal-400,.text-teal-600){color:var(--ds-teal)!important}
+html[data-v79-design] :is(.text-amber-200,.text-amber-300,.text-amber-400,.text-amber-500,.text-amber-600,.text-orange-400){color:var(--ds-warn)!important}
+html[data-v79-design] :is(.text-rose-300,.text-rose-400,.text-rose-500,.text-rose-600,.text-red-400,.text-red-500,.text-red-600){color:var(--ds-danger)!important}
+html[data-v79-design] :is(.bg-emerald-50,.bg-emerald-100,.bg-green-50,.bg-teal-50){background-color:var(--ds-good-bg)!important}
+html[data-v79-design] :is(.bg-amber-50,.bg-amber-100,.bg-orange-50){background-color:var(--ds-warn-bg)!important}
+html[data-v79-design] :is(.bg-rose-50,.bg-rose-100,.bg-red-50){background-color:var(--ds-danger-bg)!important}
+html[data-v79-design] :is([class*="bg-gradient-"],[class*="bg-linear-"],[style*="gradient("]){background-image:none!important;background-color:var(--ds-surface)!important;color:var(--ds-text)!important}
+html[data-v79-design] :is(.bg-clip-text,[class*="text-transparent"]){color:var(--ds-action)!important;-webkit-text-fill-color:var(--ds-action)!important;background-image:none!important}
+html[data-v79-design] :is(.v79-hero,.hub-hero,.hub-page-hero,.vision79-command-hero,.vision79-release-v1,.pos-hero,.pos-login-story,.pos-auth-story,.auth-story,.hero-panel){
+ background:var(--ds-surface)!important;color:var(--ds-text)!important;border:1px solid var(--ds-line)!important;border-radius:6px!important;box-shadow:none!important
+}
+html[data-v79-design] :is(.v79-hero,.hub-hero,.hub-page-hero,.vision79-command-hero,.pos-hero) :is(h1,h2,h3,p,span,.text-white){color:var(--ds-text)!important}
+html[data-v79-design] :is(.v79-hero,.hub-hero,.hub-page-hero,.vision79-command-hero)::before,html[data-v79-design] :is(.v79-hero,.hub-hero,.hub-page-hero,.vision79-command-hero,.hub-sidebar)::after{content:none!important}
+html[data-v79-design] :is(.v79-hero,.pos-hero){border-top:3px solid var(--ds-teal)!important;padding:25px 28px!important;min-height:0!important}
+html[data-v79-design] :is(.v79-focus,.vision79-focus-panel){background:var(--ds-soft)!important;border:1px solid var(--ds-line)!important;border-radius:5px!important;color:var(--ds-text)!important;box-shadow:none!important}
+html[data-v79-design] :is(.v79-focus,.vision79-focus-panel) :is(p,span,strong,h2){color:var(--ds-text)!important}
+html[data-v79-design] :is(.v79-app-card,.v79-kpi,.v79-attention,.v79-availability,.card,.executive-card,.academy-course-card,.glass-panel,.glass-panel-dark){background:var(--ds-surface)!important;border-color:var(--ds-line)!important;color:var(--ds-text)!important;border-radius:6px!important;box-shadow:none!important;backdrop-filter:none!important}
+html[data-v79-design] :is(.v79-app-card,.academy-course-card,.executive-card-interactive):hover{transform:none!important;border-color:var(--ds-control)!important}
+html[data-v79-design] :is(.v79-eyebrow,.eyebrow,.navlabel,.nav-label,.metric .label,.topbar .meta,.v79-status){font-size:14px!important}
+html[data-v79-design] :is(.metric .label,.metric small,.topbar .meta,.product small,.pagehead p,.v79-section-heading p,.v79-focus p,.v79-focus-footer,.v79-availability p){color:var(--ds-muted)!important}
+html[data-v79-design] :is(.topbar,.v79-topbar,.hub-topbar){background:var(--ds-surface)!important;color:var(--ds-text)!important;border-color:var(--ds-line)!important;box-shadow:none!important}
+html[data-v79-design] :is(.btn,.product,.search,.academy-input){border-radius:5px!important;background-color:var(--ds-surface)!important;color:var(--ds-text)!important;border-color:var(--ds-control)!important}
+html[data-v79-design] :is(.btn.primary,.btn-primary,.v79-primary,.academy-primary,.bg-blue-600,.bg-indigo-600,.bg-cyan-600,.bg-emerald-600,.bg-teal-600,[class~="bg-[#0A86FF]"],[class~="bg-[#0a86ff]"]){
+ background:var(--ds-action)!important;color:var(--ds-on-action)!important;border-color:var(--ds-action)!important;border-radius:5px!important;box-shadow:none!important;min-height:44px
+}
+html[data-v79-design] :is(.btn.primary,.btn-primary,.v79-primary,.academy-primary,.bg-blue-600,.bg-indigo-600,.bg-cyan-600,.bg-emerald-600,.bg-teal-600,[class~="bg-[#0A86FF]"],[class~="bg-[#0a86ff]"]) :is(span,svg,.text-white,.text-slate-100){color:var(--ds-on-action)!important}
+html[data-v79-design] :is(.pill,.v79-status[data-status=ok]){color:var(--ds-teal)!important}
+html[data-v79-design] .pill{background:var(--ds-good-bg)!important;border-radius:4px!important;font-size:13px!important}
+html[data-v79-design] .pill.warn{background:var(--ds-warn-bg)!important;color:var(--ds-warn)!important}
+html[data-v79-design] :is(.pill.danger,.pill.bad){background:var(--ds-danger-bg)!important;color:var(--ds-danger)!important}
+html[data-v79-design] :is(th,thead){background-color:var(--ds-soft)!important;color:var(--ds-text)!important}
+html[data-v79-design] :is(td,tr){border-color:var(--ds-line)!important}
+html[data-v79-design] :is(.academy-study-hero,.academy-hero-visual,.study-lab,.study-notes,.study-solution,.study-provenance,.prompt-preview,.quiz-feedback>div,.lesson-reading,.learning-rows article){background-color:var(--ds-surface)!important;color:var(--ds-text)!important;border-color:var(--ds-line)!important}
+html[data-v79-design] :is(.academy-hero-copy,.lesson-reading,.study-lab,.study-notes,.study-solution,.study-provenance,.prompt-preview,.learning-rows) :is(h1,h2,h3,h4,p,label,li,span){color:var(--ds-text)!important}
+html[data-v79-design] .lesson-reading{font-size:17px!important;line-height:1.75!important;max-width:75ch}
+html[data-v79-design] :is(.hub-login-connected,.hub-login-connected .hub-login-main,.hub-login-connected .hub-login-card,.hub-login-connected .hub-login-form){background:var(--ds-surface)!important;color:var(--ds-text)!important;box-shadow:none!important}
+html[data-v79-design] .hub-login-connected :is(.hub-login-story,.hub-login-story-content){background:var(--ds-soft)!important;color:var(--ds-text)!important}
+html[data-v79-design] .hub-login-connected :is(h1,h2,h3,p,label,.hub-login-pitch){color:var(--ds-text)!important}
+html[data-v79-design] .hub-login-connected .hub-login-submit{background:var(--ds-action)!important;color:var(--ds-on-action)!important;box-shadow:none!important}
+html[data-v79-design] .hub-login-connected .hub-login-submit *{color:var(--ds-on-action)!important}
+html[data-v79-design] :is(.sidebar,.v79-sidebar,.hub-sidebar){--ds-text:var(--ds-rail-text);--ds-muted:var(--ds-rail-muted);background:var(--ds-rail)!important;color:var(--ds-rail-text)!important;border-color:#375269!important;box-shadow:none!important}
+html[data-v79-design] :is(.sidebar,.v79-sidebar,.hub-sidebar) :is(h1,h2,h3,h4,strong,.brand,.text-white,.text-slate-100,.text-slate-200,.text-slate-800,.text-slate-900,.v79-brand){color:var(--ds-rail-text)!important}
+html[data-v79-design] :is(.sidebar,.v79-sidebar,.hub-sidebar) :is(p,small,a,button,.nav-label,.navlabel,.v79-nav-label,.text-slate-400,.text-slate-500,.text-slate-600,.text-slate-300,.v79-nav-link){color:var(--ds-rail-muted)!important}
+html[data-v79-design] :is(.sidebar,.v79-sidebar,.hub-sidebar) :is(button.active,button[aria-current=page],.is-active){background:#153e5d!important;color:#fff!important;box-shadow:inset 3px 0 #00c8c5!important;border-radius:4px!important}
+html[data-v79-design] :is(.sidebar,.v79-sidebar,.hub-sidebar) :is(button,a):focus-visible{outline-color:#9bceff!important}
+html[data-v79-design] .ds-reviewbar{min-height:48px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 18px;background:#071d32!important;color:#eef6fc!important;border-bottom:1px solid #375269;font:14px/1.4 system-ui,sans-serif;position:relative;z-index:80}
+html[data-v79-design] .ds-reviewbar strong{font-size:13px;letter-spacing:.04em;color:#eef6fc!important}
+html[data-v79-design] .ds-reviewbar .ds-review-controls{display:flex;align-items:center;gap:5px}
+html[data-v79-design] .ds-reviewbar button{font:650 14px/1.3 system-ui,sans-serif;min-height:38px;padding:7px 12px;color:#eef6fc!important;background:#071d32!important;border:1px solid #879eaf!important;border-radius:4px!important;cursor:pointer}
+html[data-v79-design] .ds-reviewbar button[aria-pressed=true]{background:#b8ddff!important;color:#071d32!important;border-color:#b8ddff!important}
+html[data-v79-design] .ds-reviewbar button:focus-visible{outline:3px solid #9bceff!important;outline-offset:2px}
+@media(max-width:640px){html[data-v79-design] .ds-reviewbar{padding:4px 10px;gap:8px}html[data-v79-design] .ds-reviewbar strong{max-width:50%;font-size:12px}html[data-v79-design] .ds-reviewbar button{padding:7px 10px}}
+@media(prefers-reduced-motion:reduce){html[data-v79-design] :is(.v79-app-card,.academy-course-card,.executive-card-interactive){transition:none!important}}
+
+html[data-v79-design] :is(.pagehead,.pos-connecting){background:var(--ds-surface)!important;color:var(--ds-text)!important;border-color:var(--ds-line)!important;border-radius:6px!important;box-shadow:none!important}
+html[data-v79-design] .pagehead :is(h1,h2,p,.eyebrow){color:var(--ds-text)!important}
+html[data-v79-design] .ops-banner{background:var(--ds-soft)!important;color:var(--ds-text)!important;border-color:var(--ds-line)!important}
+html[data-v79-design] .ops-banner :is(p,strong,span){color:var(--ds-text)!important}
+html[data-v79-design] :is(.login-art,.site-footer,footer.footer){--ds-text:var(--ds-rail-text);--ds-muted:var(--ds-rail-muted);background:var(--ds-rail)!important;color:var(--ds-rail-text)!important;box-shadow:none!important}
+html[data-v79-design] :is(.login-art,.site-footer,footer.footer) :is(h1,h2,h3,strong,p,span,a){color:var(--ds-rail-text)!important}
+html[data-v79-design] :is(.bg-red-600,.bg-red-700,.bg-rose-600,.bg-rose-700){background:#a32336!important;color:#fff!important}
+html[data-v79-design] :is(.bg-red-600,.bg-red-700,.bg-rose-600,.bg-rose-700) :is(span,svg,.text-white){color:#fff!important}
+html[data-v79-design] :is(.bg-purple-600,.bg-violet-600,.bg-sky-600){background:var(--ds-action)!important;color:var(--ds-on-action)!important}
+html[data-v79-design] :is(.bg-purple-600,.bg-violet-600,.bg-sky-600) :is(span,svg,.text-white){color:var(--ds-on-action)!important}
+
+}
+
+/* Print and financial privacy masking retain the existing application rules. */
+
+@media screen {
+html[data-v79-design] .ds-reviewbar{display:none!important}
+html[data-v79-app=tiquet] .v79-tiquet-app{height:100dvh!important;min-height:100dvh!important;color-scheme:light dark}
+html[data-v79-app=tiquet] .v79-tiquet-app [data-testid=tiquet-theme-toggle],html[data-v79-app=ffpro] .v79-appearance-toggle{order:99;display:inline-flex!important;align-items:center;justify-content:center;width:44px;height:44px;min-width:44px;flex-shrink:0;border:1px solid var(--ds-control)!important;border-radius:7px;background:var(--ds-surface)!important;color:var(--ds-text)!important;cursor:pointer}
+html[data-v79-app=tiquet] .v79-tiquet-app [data-testid=tiquet-theme-toggle] svg,html[data-v79-app=ffpro] .v79-appearance-toggle svg{color:inherit!important}
+html[data-v79-app=ffpro] header:has(nav[aria-label="FFPRO workspace"]){top:0!important;background:var(--ds-surface)!important;color:var(--ds-text)!important;border-color:var(--ds-line)!important}
+html[data-v79-app=ffpro] main[class*="2xl:pt-32"]{padding-top:5rem!important}
+}
+
+@media screen {
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > aside {
+ --ds-text:var(--ti-rail-text);--ds-muted:var(--ti-rail-muted);--ds-rail-text:var(--ti-rail-text);--ds-rail-muted:var(--ti-rail-muted);--ds-rail:var(--ti-rail);
+ background:var(--ti-rail)!important;color:var(--ti-rail-text)!important;border-color:var(--ds-line)!important;
+}
+html[data-v79-app=tiquet][data-v79-appearance=light]{--ti-rail:#fff;--ti-rail-text:#10263b;--ti-rail-muted:#455d71}
+html[data-v79-app=tiquet][data-v79-appearance=dark]{--ti-rail:#071d32;--ti-rail-text:#eef6fc;--ti-rail-muted:#b5c8d9}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > aside > div[class*="border-t"],
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > aside > div[class*="border-t"] > div:first-child{
+ background:var(--ds-soft)!important;color:var(--ti-rail-text)!important;border-color:var(--ds-line)!important;
+}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > aside > div[class*="border-t"] :is(a,button,p,span,div){color:var(--ti-rail-text)}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > aside :is([class*="text-[#74d0ff]"],[class*="text-[#55c7ff]"],.text-emerald-400){color:var(--ds-action)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > aside button[aria-current=page],html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > aside button[aria-current=page] *{background-color:transparent;color:var(--ds-on-action)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > aside button[aria-current=page]{background:var(--ds-action)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > main,html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > main > .flex-1{background:var(--ds-canvas)!important;color:var(--ds-text)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > main > header{background:var(--ds-surface)!important;color:var(--ds-text)!important;border-color:var(--ds-line)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > main :is(.text-black,.text-slate-950,.text-slate-900,.text-slate-800,.text-slate-700,.text-slate-100,.text-slate-200){color:var(--ds-text)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > main :is(.text-slate-300,.text-slate-400,.text-slate-500,.text-slate-600){color:var(--ds-muted)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > main :is([class~="bg-[#091727]"],[class*="bg-[#091728]"],[class*="bg-[#0b1a2c]"],[class*="bg-[#07111f]"],[class*="bg-[#06101d]"],[class~="bg-[#050d17]"],[class*="bg-white/"],[class~="bg-white"],[class~="bg-slate-50"],[class~="bg-slate-100"],.v79-job-lane){background-color:var(--ds-surface)!important;border-color:var(--ds-line)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > main :is([class*="border-[#17324d]"],[class*="border-[#18324b]"],[class*="border-[#1a3854]"]){border-color:var(--ds-line)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] > main :is([class*="text-[#74d0ff]"],[class*="text-[#55c7ff]"]){color:var(--ds-action)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] .recharts-cartesian-axis-tick-value{fill:var(--ds-muted)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] .recharts-cartesian-grid line{stroke:var(--ds-line)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] .recharts-default-tooltip{background:var(--ds-surface)!important;color:var(--ds-text)!important;border-color:var(--ds-line)!important}
+html[data-v79-app=tiquet] .v79-tiquet-app[data-theme] .recharts-tooltip-label{color:var(--ds-text)!important}
+}
+
+/* Tiquet semantic work-surface palette for both themes; screen only. */
+@media screen {
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-red-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-red-50"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-red-500/10"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-rose-50"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-rose-500/10"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-red-100"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-red-50"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-rose-500/10"]:hover{background-color:var(--ds-danger-bg)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-emerald-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-emerald-50"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-emerald-500/10"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-green-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-green-50"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-emerald-50"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-green-100"]:hover{background-color:var(--ds-good-bg)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main .group:hover [class~="group-hover:bg-indigo-50"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-blue-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-cyan-50/40"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-indigo-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-indigo-50"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-indigo-600/20"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-purple-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-sky-500/10"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-slate-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-slate-100/70"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-slate-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-slate-200/70"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-slate-200/80"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-slate-300"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-slate-50"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-slate-50/50"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-stone-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-white/10"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-indigo-100"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-indigo-50"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-slate-100"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-slate-200"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-slate-50"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-stone-50"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-white/10"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-white/5"]:hover{background-color:var(--ds-soft)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-slate-800"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-slate-900"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-slate-950"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-white"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-slate-800"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:bg-white"]:hover{background-color:var(--ds-surface)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-amber-50"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-amber-500/10"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-orange-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-yellow-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="bg-yellow-50"]{background-color:var(--ds-warn-bg)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-amber-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-amber-200/60"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-amber-500/20"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-amber-500/30"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-cyan-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-emerald-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-emerald-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-emerald-500"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-emerald-500/20"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-emerald-500/30"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-emerald-800"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-emerald-800/60"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-indigo-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-indigo-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-indigo-500"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-indigo-600"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-indigo-800/60"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-red-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-red-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-red-200/60"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-rose-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-rose-400/30"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-rose-500/20"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-rose-500/30"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-sky-400"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-sky-500/20"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-200/60"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-200/80"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-300"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-500/20"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-600"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-700"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-700/60"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-700/80"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-800"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-800/80"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-slate-900"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="border-stone-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="divide-slate-100"] > :not([hidden]) ~ :not([hidden]),
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="divide-slate-200"] > :not([hidden]) ~ :not([hidden]),
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="divide-slate-50"] > :not([hidden]) ~ :not([hidden]),
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="divide-slate-800/50"] > :not([hidden]) ~ :not([hidden]),
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="divide-stone-100"] > :not([hidden]) ~ :not([hidden]),
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="focus:border-indigo-500"]:focus,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:border-indigo-200"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:border-indigo-500"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:border-slate-200"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:border-slate-300"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:border-slate-400"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:border-slate-700"]:hover{border-color:var(--ds-line)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main .group:hover [class~="group-hover:text-indigo-400"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main .group:hover [class~="group-hover:text-indigo-600"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:text-indigo-300"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:text-indigo-400"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:text-indigo-600"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:text-indigo-700"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-blue-500"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-blue-700"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-cyan-700"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-indigo-400"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-indigo-500"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-indigo-600"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-indigo-700"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-indigo-900"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-purple-700"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-sky-300"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-sky-400"]{color:var(--ds-action)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:text-red-600"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:text-rose-300"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-red-400"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-red-500"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-red-600"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-red-700"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-red-800"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-red-900"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-rose-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-rose-300"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-rose-600"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-rose-700"]{color:var(--ds-danger)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main .group:hover [class~="group-hover:text-slate-500"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:text-slate-600"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="placeholder-slate-400"]::placeholder,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="placeholder-slate-500"]::placeholder,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-slate-300"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-slate-400"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-slate-500"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-slate-600"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-stone-500"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-stone-600"]{color:var(--ds-muted)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-emerald-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-emerald-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-emerald-300"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-emerald-400"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-emerald-500"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-emerald-600"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-emerald-700"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-emerald-800"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-emerald-900"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-green-600"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-green-700"]{color:var(--ds-teal)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main .group:hover [class~="group-hover:text-white"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:text-slate-700"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="hover:text-white"]:hover,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-slate-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-slate-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-slate-700"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-slate-800"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-slate-900"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-stone-700"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-stone-800"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-stone-900"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-white"]{color:var(--ds-text)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-amber-100"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-amber-200"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-amber-300"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-amber-400"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-amber-500"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-amber-600"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-amber-700"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-amber-800"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-orange-400"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-orange-700"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-yellow-600"],
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main [class~="text-yellow-700"]{color:var(--ds-warn)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-cyan-700"]{background-color:var(--ds-action)!important;color:var(--ds-on-action)!important;border-color:var(--ds-action)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-cyan-700"] > :is(span,svg):not([class*="bg-"]){color:var(--ds-on-action)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-emerald-600"]{background-color:#006b70!important;color:#fff!important;border-color:#006b70!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-emerald-600"] > :is(span,svg):not([class*="bg-"]){color:#fff!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-emerald-700"]{background-color:#006b70!important;color:#fff!important;border-color:#006b70!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-emerald-700"] > :is(span,svg):not([class*="bg-"]){color:#fff!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-indigo-600"]{background-color:var(--ds-action)!important;color:var(--ds-on-action)!important;border-color:var(--ds-action)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-indigo-600"] > :is(span,svg):not([class*="bg-"]){color:var(--ds-on-action)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-indigo-700"]{background-color:var(--ds-action)!important;color:var(--ds-on-action)!important;border-color:var(--ds-action)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-indigo-700"] > :is(span,svg):not([class*="bg-"]){color:var(--ds-on-action)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-red-700"]{background-color:#9f1239!important;color:#fff!important;border-color:#9f1239!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-red-700"] > :is(span,svg):not([class*="bg-"]){color:#fff!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-sky-600"]{background-color:var(--ds-action)!important;color:var(--ds-on-action)!important;border-color:var(--ds-action)!important;}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(button,a)[class~="bg-sky-600"] > :is(span,svg):not([class*="bg-"]){color:var(--ds-on-action)!important;}
+
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main .v79-job-lane,
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main .flex-1[class~="bg-slate-100/70"]{background:var(--ds-soft)!important;border-color:var(--ds-line)!important}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main button.relative.text-indigo-600:has(> div.absolute.bottom-0.h-0\.5){background:transparent!important;color:var(--ds-action)!important;min-height:44px}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main button > div.absolute.bottom-0.h-0\.5.bg-indigo-600{min-height:0!important;height:2px!important;background:var(--ds-action)!important;border:0!important;border-radius:0!important;box-shadow:none!important;pointer-events:none}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme] > main :is(.recharts-cartesian-axis-tick-value,.recharts-label){fill:var(--ds-muted)!important}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme=light]{color-scheme:light}
+html[data-v79-app=tiquet][data-v79-design] .v79-tiquet-app[data-theme=dark]{color-scheme:dark}
+}
+
+/* Client portal contrast 20261205: alpha backgrounds must use the same
+   opaque appearance palette as their text. Scoped to the public portal. */
+@media screen {
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal {
+  background:var(--ds-canvas)!important;color:var(--ds-text)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal :is([class~="bg-slate-900/60"],[class~="bg-slate-900/90"],[class~="bg-slate-950/80"],[class~="bg-slate-950/70"],[class~="bg-slate-950/40"],[class~="bg-slate-900/80"],[class~="bg-slate-800/80"],.bg-slate-800) {
+  background:var(--ds-soft)!important;color:var(--ds-text)!important;border-color:var(--ds-line)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal > header {
+  background:var(--ds-surface)!important;border-color:var(--ds-line)!important;backdrop-filter:none!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal :is([class~="bg-emerald-950/60"],[class~="bg-emerald-950/80"],[class~="bg-emerald-500/10"]) {
+  background:var(--ds-good-bg)!important;color:var(--ds-teal)!important;border-color:var(--ds-teal)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal :is([class~="bg-indigo-950/80"],[class~="bg-indigo-600/20"]) {
+  background:var(--ds-soft)!important;color:var(--ds-action)!important;border-color:var(--ds-action)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal [class~="bg-amber-500/10"] {
+  background:var(--ds-warn-bg)!important;color:var(--ds-warn)!important;border-color:var(--ds-warn)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal :is([class~="bg-rose-500/10"],[class~="bg-red-500/10"]) {
+  background:var(--ds-danger-bg)!important;color:var(--ds-danger)!important;border-color:var(--ds-danger)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal :is(.text-indigo-300,.text-indigo-400,.text-indigo-500) {color:var(--ds-action)!important}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal [data-portal-stage] {
+  background:var(--ds-surface)!important;color:var(--ds-muted)!important;border-color:var(--ds-line)!important;
+  box-shadow:none!important;min-width:0;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal [data-portal-stage=complete] {
+  background:var(--ds-good-bg)!important;color:var(--ds-teal)!important;border-color:var(--ds-teal)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal [data-portal-stage=current] {
+  background:var(--ds-soft)!important;color:var(--ds-text)!important;border:2px solid var(--ds-action)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal [data-portal-stage] p {color:inherit!important;overflow-wrap:anywhere}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal [data-portal-stage] .rounded-full:first-child {
+  width:24px;height:24px;background:var(--ds-soft)!important;color:var(--ds-text)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal [data-portal-stage=complete] .rounded-full:first-child {
+  background:var(--ds-teal)!important;color:var(--ds-surface)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal [data-portal-stage=current] .rounded-full:first-child {
+  background:var(--ds-action)!important;color:var(--ds-on-action)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal :is(.bg-indigo-600,.bg-emerald-600,.bg-emerald-700) {
+  background:var(--ds-action)!important;color:var(--ds-on-action)!important;border-color:var(--ds-action)!important;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal :is(.bg-indigo-600,.bg-emerald-600,.bg-emerald-700) :is(button,span,svg) {color:var(--ds-on-action)!important}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal button:disabled {
+  background:var(--ds-soft)!important;color:var(--ds-muted)!important;border-color:var(--ds-line)!important;opacity:1!important;cursor:not-allowed;
+}
+html[data-v79-app=tiquet][data-v79-design] .v79-client-portal button:disabled :is(span,svg) {color:inherit!important}
+@media(max-width:640px){
+ html[data-v79-app=tiquet][data-v79-design] .v79-client-portal [class~="bg-slate-950/70"].justify-between {flex-wrap:wrap;gap:12px}
+}
+}

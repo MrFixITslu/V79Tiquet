@@ -107,6 +107,8 @@ const CAMEL_MAP = {
   stripecustomerid: 'stripeCustomerId',
   huborganizationid: 'hubOrganizationId',
   depositpolicy: 'depositPolicy',
+  financereviewstatus: 'financeReviewStatus',
+  financereviewrevision: 'financeReviewRevision',
   hubuserid: 'hubUserId'
 };
 
@@ -240,6 +242,10 @@ export async function initDb() {
   if (fs.existsSync(schemaPath)) {
     const schemaSql = fs.readFileSync(schemaPath, 'utf8');
     await poolInstance.query(schemaSql);
+  }
+  if (process.env.V79_PRIVATE_PRICING_SECRET) {
+    const pricingSchema = fs.readFileSync(path.resolve('server/internal-labour-rates.sql'), 'utf8');
+    await poolInstance.query(pricingSchema);
   }
 
   // 2. Check if SQLite data needs to be migrated — this MUST run before we
