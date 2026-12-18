@@ -35,7 +35,7 @@ test('sender posts to HTTPS with verifiable signature and requires matching ackn
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const port=server.address().port;
  try{
-  const result=await deliverTiquetFinanceReview({db:{query:async()=>({rows:[]})},
+  const result=await deliverTiquetFinanceReview({db:{query:async()=>({rows:[{project_id:row.projectId}]})},
    baseUrl:'https://ffpro.example.test',secret,row,fetchImpl:async(url,options)=>{
     // Preserve HTTPS contract while routing to the local receiver fixture.
     assert.equal(url,'https://ffpro.example.test/api/gateway/webhooks/tiquet/finance-review');
@@ -55,8 +55,17 @@ test('sender refuses disabled or untrusted destinations and retries missing FFPR
  assert.deepEqual(await deliverTiquetFinanceReview({db:{query:async()=>({rows:[]})},baseUrl:'https://ffpro.test',secret,row:waiting}),{kind:'retry',reason:'FFPRO project handoff not yet confirmed'});
 });
 
+test('sender refuses an unconfirmed project ID even when outbox already contains one',async()=>{
+ let sent=false;
+ const result=await deliverTiquetFinanceReview({db:{query:async()=>({rows:[]})},
+  baseUrl:'https://ffpro.example.test',secret,row,
+  fetchImpl:async()=>{sent=true;throw Error('must not send');}});
+ assert.equal(result.kind,'retry');
+ assert.equal(sent,false);
+});
+
 test('sender does not mark event sent when FFPRO acknowledgement identity differs',async()=>{
- const result=await deliverTiquetFinanceReview({db:{query:async()=>({rows:[]})},baseUrl:'https://ffpro.example.test',secret,row,
+ const result=await deliverTiquetFinanceReview({db:{query:async()=>({rows:[{project_id:row.projectId}]})},baseUrl:'https://ffpro.example.test',secret,row,
   fetchImpl:async()=>({ok:true,json:async()=>({ok:true,eventId:'different-event',revision:row.revision})})});
  assert.equal(result.kind,'retry');
  assert.match(result.reason,/identity mismatch/);

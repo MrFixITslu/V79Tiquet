@@ -57,7 +57,9 @@ export async function deliverTiquetFinanceReview({db,baseUrl,secret,fetchImpl=fe
  const linked=(await db.query(
   "SELECT project_id FROM tiquet_planning_outbox WHERE account_id=$1 AND job_id=$2 AND status='sent' AND project_id IS NOT NULL",
   [row.accountId,row.jobId])).rows[0];
- const projectId=row.projectId||linked?.project_id;
+ // A queued project ID is not evidence of a completed FFPRO handoff.
+ // Never send finance events until the current planning record confirms delivery.
+ const projectId=linked?.project_id;
  if(!projectId)return {kind:'retry',reason:'FFPRO project handoff not yet confirmed'};
  const payload={eventId:row.eventId,revision:Number(row.revision),organizationId:row.organizationId,
   jobId:row.jobId,projectId,status:row.reviewStatus,reason:row.reason,

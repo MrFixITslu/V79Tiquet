@@ -1,6 +1,6 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {moneyMinor} from './jobCommercialLifecycle.js';
-import {assertLinkedFinanceOwner} from './financeOwner.js';
+import {assertLinkedFinanceOwner,assertAdjustmentApprover} from './financeOwner.js';
 import {queueTiquetFinanceReviewEvent} from './tiquetFinanceReviewGateway.js';
 
 const bad=(message,code='PAYMENT_RECONCILIATION',status=409)=>{throw Object.assign(Error(message),{code,status,statusCode:status})};
@@ -100,9 +100,11 @@ export async function proposePaymentAdjustment(db,{accountId,jobId,actor,request
 }
 export async function approvePaymentAdjustment(db,{accountId,jobId,actor,adjustmentId,expectedFingerprint,now=new Date().toISOString()}){
  return db.transaction(async tx=>{
-  const job=await lockJob(tx,accountId,jobId);await assertLinkedFinanceOwner(tx,accountId,actor);
+  const job=await lockJob(tx,accountId,jobId);await assertAdjustmentApprover(tx,accountId,actor);
   const row=(await tx.query('SELECT * FROM payment_adjustments WHERE id=$1 AND account_id=$2 AND job_id=$3 FOR UPDATE',[adjustmentId,accountId,jobId])).rows[0];
   if(!row)bad('Adjustment unavailable','NOT_FOUND',404);
+  // Separation of duties: a proposer must never approve their own adjustment.
+  if(row.proposed_by===actor)bad('A different authorised finance owner must approve this adjustment','SELF_APPROVAL_FORBIDDEN',403);
   if(row.fingerprint!==expectedFingerprint)bad('Adjustment changed; review again');
   if(row.state==='approved')return {adjustmentId,state:'approved',duplicate:true,position:await paymentPosition(tx,accountId,jobId)};
   const scope=await currencyFor(tx,accountId,jobId);

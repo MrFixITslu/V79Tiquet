@@ -6,6 +6,7 @@ import { dashboardPaymentSummary } from './dashboardPaymentSummary.js';
 import {dispatchApprovedInvoice,invoiceDispatchStatus,reconcileInvoiceDispatch} from "./invoiceDispatch.js";
 import {mountSupportInbox,supportInboxConfig} from "./supportInboxNotice.mjs";
 import {validatedPaymentPosition,paymentPosition,currencyFor,persistVerifiedProviderPayment,proposePaymentAdjustment,approvePaymentAdjustment,resolveTiquetFinanceReview} from "./paymentReconciliation.js";
+import {setFinanceAdjustmentApprover} from "./financeApprovalDelegation.js";
 import {startTiquetDashboard} from "./tiquet-dashboard-outbox.mjs";
 import { isApprovedWebsiteConversion, isVersionedApprovedConversion } from "./websiteIntakeContract.js";
 import {manualMarketingReference,claimMarketingHandoff,manualHandoffFingerprint} from "./marketingHandoff.js";
@@ -2568,6 +2569,13 @@ app.get("/api/payments/positions",authenticateToken,requireAnyPagePermission("in
   return res.json(rows.map(r=>({jobId:r.job_id,...validatedPaymentPosition(r)})));
  }catch(e){return workflowErrorResponse(res,e);}
 });
+app.post("/api/finance/adjustment-approvers/:userId",authenticateToken,requireAdmin,async(req,res)=>{
+ try {
+  if(typeof req.body?.enabled!=="boolean") return res.status(400).json({error:"enabled must be boolean"});
+  res.setHeader("Cache-Control","no-store");
+  return res.json(await setFinanceAdjustmentApprover(db,{accountId:req.accountId,actor:req.user.id,targetUserId:req.params.userId,enabled:req.body.enabled}));
+ } catch(e) {return workflowErrorResponse(res,e);}
+});
 app.get("/api/jobs/:id/payment-adjustments",authenticateToken,requireAdmin,async(req,res)=>{
  try{
   const position=await paymentPosition(db,req.accountId,req.params.id);
@@ -2581,7 +2589,7 @@ app.post("/api/jobs/:id/payment-adjustments",authenticateToken,requireAdmin,asyn
   return res.status(201).json(await proposePaymentAdjustment(db,{accountId:req.accountId,jobId:req.params.id,actor:req.user.id,requestId:b.requestId,kind:b.kind,paymentId:b.paymentId??null,amountMinor:b.amountMinor,currency:b.currency,evidenceReference:b.evidenceReference,reason:b.reason}));
  }catch(e){return workflowErrorResponse(res,e);}
 });
-app.post("/api/jobs/:id/payment-adjustments/:adjustmentId/approve",authenticateToken,requireAdmin,async(req,res)=>{
+app.post("/api/jobs/:id/payment-adjustments/:adjustmentId/approve",authenticateToken,async(req,res)=>{
  try{return res.json(await approvePaymentAdjustment(db,{accountId:req.accountId,jobId:req.params.id,actor:req.user.id,adjustmentId:req.params.adjustmentId,expectedFingerprint:req.body?.fingerprint}));}
  catch(e){return workflowErrorResponse(res,e);}
 });
